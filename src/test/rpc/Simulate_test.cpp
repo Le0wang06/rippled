@@ -1,5 +1,6 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/HandlerContext.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/batch.h>
@@ -13,7 +14,10 @@
 #include <test/jtx/sig.h>
 #include <test/jtx/token.h>
 
+#include <xrpld/app/main/Application.h>
 #include <xrpld/app/rdb/backend/SQLiteDatabase.h>
+#include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/handlers/Handlers.h>
 
 #include <xrpl/basics/Slice.h>
 #include <xrpl/basics/StringUtilities.h>
@@ -21,6 +25,7 @@
 #include <xrpl/basics/chrono.h>
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
+#include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
@@ -39,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -358,6 +364,40 @@ class Simulate_test : public beast::unit_test::Suite
                 resp[jss::result][jss::error].toStyledString());
             BEAST_EXPECT(resp[jss::result][jss::error_code] == RpcSrcActMalformed);
             BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Account'.");
+        }
+        {
+            // An `Account` that is not a string passes the earlier checks of the handler.
+            json::Value params;
+            json::Value txJson = json::ValueType::Object;
+            txJson[jss::TransactionType] = jss::AccountSet;
+            txJson[jss::Account] = 123;
+            params[jss::tx_json] = txJson;
+
+            auto const resp = env.rpc("json", "simulate", to_string(params));
+            BEAST_EXPECTS(
+                resp[jss::result][jss::error] == "invalidParams",
+                resp[jss::result][jss::error].toStyledString());
+            BEAST_EXPECT(resp[jss::result][jss::error_message] == "Invalid field 'tx.Account'.");
+        }
+        {
+            // A `tx_json` with a member `error` is a transaction with an unknown field. The reply
+            // is the error of the server, not the object of the client.
+            json::Value params;
+            json::Value txJson = json::ValueType::Object;
+            txJson[jss::TransactionType] = jss::AccountSet;
+            txJson[jss::Account] = env.master.human();
+            txJson[jss::error] = "fromTheClient";
+            txJson[jss::error_code] = 7;
+            params[jss::tx_json] = txJson;
+
+            auto const resp = env.rpc("json", "simulate", to_string(params));
+            auto const& result = resp[jss::result];
+            BEAST_EXPECTS(result[jss::error] == "invalidParams", to_string(result));
+            BEAST_EXPECTS(result[jss::error_code] == RpcInvalidParams, to_string(result));
+            BEAST_EXPECTS(
+                result[jss::error_message] == "Field 'tx_json.error' is unknown.",
+                to_string(result));
+            BEAST_EXPECT(!result.isMember(jss::TransactionType));
         }
         {
             // Account doesn't exist for Sequence autofill
@@ -1475,6 +1515,81 @@ class Simulate_test : public beast::unit_test::Suite
         }
     }
 
+    void
+    testEngineExceptionIsReported()
+    {
+        testcase("An exception from the transaction engine is reported");
+
+        using namespace jtx;
+        Env env{*this};
+
+        // The engine asks the journal of the request whether a severity is active before it
+        // writes a line. This sink throws at each such question.
+        class ThrowingSink : public beast::Journal::Sink
+        {
+        public:
+            ThrowingSink() : Sink(beast::Severity::Trace, false)
+            {
+            }
+
+            [[nodiscard]] bool
+            active(beast::Severity) const override
+            {
+                throw std::runtime_error("journal failed");
+            }
+
+            void
+            write(beast::Severity, std::string const&) override
+            {
+            }
+
+            void
+            writeAlways(beast::Severity, std::string const&) override
+            {
+            }
+        };
+
+        // `Sequence` and `Fee` are given, so the handler fills in neither and the engine is the
+        // first reader of the open ledger.
+        json::Value tx;
+        tx[jss::TransactionType] = jss::AccountSet;
+        tx[jss::Account] = env.master.human();
+        tx[jss::Sequence] = env.seq(env.master);
+        tx[jss::Fee] = to_string(env.current()->fees().base);
+
+        auto const simulateWith = [&env, &tx](beast::Journal const journal, unsigned apiVersion) {
+            HandlerContext call{env, Role::USER, env.app().getOPs(), journal};
+            call.context.apiVersion = apiVersion;
+            call.context.params[jss::tx_json] = tx;
+            return doSimulate(call.context);
+        };
+
+        ThrowingSink sink;
+        for (auto const apiVersion : {1u, 2u, 3u})
+        {
+            auto const result = simulateWith(beast::Journal{sink}, apiVersion);
+            BEAST_EXPECTS(result[jss::error] == "internalSimulate", to_string(result));
+            BEAST_EXPECTS(result[jss::error_exception] == "journal failed", to_string(result));
+            if (apiVersion < 3u)
+            {
+                // The reply has the token and the text of the exception only.
+                BEAST_EXPECTS(result.size() == 2, to_string(result));
+            }
+            else
+            {
+                BEAST_EXPECTS(result[jss::error_code] == RpcInternalSimulate, to_string(result));
+                BEAST_EXPECTS(
+                    result[jss::error_message] == "Internal error during simulate.",
+                    to_string(result));
+            }
+        }
+
+        // The same request succeeds with a journal that does not throw, which shows that the
+        // error comes from the exception.
+        auto const other = simulateWith(env.journal, 1u);
+        BEAST_EXPECTS(other[jss::engine_result] == "tesSUCCESS", to_string(other));
+    }
+
 public:
     void
     run() override
@@ -1494,6 +1609,7 @@ public:
         testDeleteExpiredCredentials();
         testSuccessfulTransactionNetworkID();
         testSuccessfulTransactionAdditionalMetadata();
+        testEngineExceptionIsReported();
     }
 };
 

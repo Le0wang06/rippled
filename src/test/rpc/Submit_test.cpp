@@ -1,8 +1,15 @@
 #include <test/jtx/Account.h>
 #include <test/jtx/Env.h>
+#include <test/jtx/HandlerContext.h>
 #include <test/jtx/JTx.h>
+#include <test/jtx/NetworkOPsStub.h>
 #include <test/jtx/amount.h>
+#include <test/jtx/noop.h>
 #include <test/jtx/pay.h>
+
+#include <xrpld/app/misc/Transaction.h>
+#include <xrpld/rpc/Role.h>
+#include <xrpld/rpc/handlers/Handlers.h>
 
 #include <xrpl/basics/strHex.h>
 #include <xrpl/beast/unit_test/suite.h>
@@ -11,6 +18,10 @@
 #include <xrpl/protocol/ErrorCodes.h>
 #include <xrpl/protocol/Seed.h>
 #include <xrpl/protocol/jss.h>
+#include <xrpl/server/NetworkOPs.h>
+
+#include <memory>
+#include <stdexcept>
 
 namespace xrpl::test {
 
@@ -90,9 +101,62 @@ public:
     }
 
     void
+    testProcessingExceptionIsReported()
+    {
+        testcase("An exception from processTransaction is reported");
+        using namespace jtx;
+        Env env{*this};
+
+        struct ThrowingNetworkOPs : NetworkOPsStub
+        {
+            void
+            processTransaction(std::shared_ptr<Transaction>&, bool, bool, FailHard) override
+            {
+                throw std::runtime_error("processTransaction failed");
+            }
+        };
+
+        auto const submitThrough = [&env](NetworkOPs& netOps, unsigned apiVersion) {
+            HandlerContext call{env, Role::USER, netOps, env.journal};
+            call.context.apiVersion = apiVersion;
+            auto const jt = env.jt(noop(env.master));
+            call.context.params[jss::tx_blob] = strHex(jt.stx->getSerializer().slice());
+            return doSubmit(call.context);
+        };
+
+        ThrowingNetworkOPs throwing;
+        for (auto const apiVersion : {1u, 2u, 3u})
+        {
+            auto const result = submitThrough(throwing, apiVersion);
+            BEAST_EXPECTS(result[jss::error] == "internalSubmit", to_string(result));
+            BEAST_EXPECTS(
+                result[jss::error_exception] == "processTransaction failed", to_string(result));
+            if (apiVersion < 3u)
+            {
+                // The reply has the token and the text of the exception only.
+                BEAST_EXPECTS(result.size() == 2, to_string(result));
+            }
+            else
+            {
+                BEAST_EXPECTS(result[jss::error_code] == RpcInternalSubmit, to_string(result));
+                BEAST_EXPECTS(
+                    result[jss::error_message] == "Internal error during submit.",
+                    to_string(result));
+            }
+        }
+
+        // The same request has no error with a stub that does not throw, which shows that the
+        // error comes from the exception.
+        NetworkOPsStub quiet;
+        auto const other = submitThrough(quiet, 1u);
+        BEAST_EXPECTS(!other.isMember(jss::error), to_string(other));
+    }
+
+    void
     run() override
     {
         testFailHardValidation();
+        testProcessingExceptionIsReported();
     }
 };
 

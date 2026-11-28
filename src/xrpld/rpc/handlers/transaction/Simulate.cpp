@@ -43,6 +43,17 @@
 
 namespace xrpl {
 
+/**
+ * Picks the `Sequence` a simulated transaction runs with.
+ *
+ * @param txJson The transaction, which carries an `Account` member.
+ * @param context The request, read for the open ledger and the queue.
+ * @return 0 when the transaction names a `TicketSequence`, otherwise the
+ *         next sequence of the account that the queue accepts. An error
+ *         when `Account` is not a string or not an account, or when the
+ *         transaction names no `TicketSequence` and the open ledger does
+ *         not have the account.
+ */
 static std::expected<std::uint32_t, json::Value>
 getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
 {
@@ -51,10 +62,8 @@ getAutofillSequence(json::Value const& txJson, rpc::JsonContext& context)
     auto const& accountStr = txJson[jss::Account];
     if (!accountStr.isString())
     {
-        // sanity check, should fail earlier
-        // LCOV_EXCL_START
+        // `getTxJsonFromParams` checks only that `Account` is present.
         return std::unexpected(rpc::invalidFieldError("tx.Account"));
-        // LCOV_EXCL_STOP
     }
     auto const srcAddressID = parseBase58<AccountID>(accountStr.asString());
     if (!srcAddressID.has_value())
@@ -182,7 +191,14 @@ autofillTx(json::Value& txJson, rpc::JsonContext& context)
     return std::nullopt;
 }
 
-static json::Value
+/**
+ * Reads the transaction of a request as JSON.
+ *
+ * @param params The parameters of the request, with `tx_blob` or `tx_json`.
+ * @return The transaction, which has `TransactionType` and `Account`, or the
+ *         error to report.
+ */
+static std::expected<json::Value, json::Value>
 getTxJsonFromParams(json::Value const& params)
 {
     json::Value txJson;
@@ -191,18 +207,19 @@ getTxJsonFromParams(json::Value const& params)
     {
         if (params.isMember(jss::tx_json))
         {
-            return rpc::makeParamError("Can only include one of `tx_blob` and `tx_json`.");
+            return std::unexpected(
+                rpc::makeParamError("Can only include one of `tx_blob` and `tx_json`."));
         }
 
         auto const txBlob = params[jss::tx_blob];
         if (!txBlob.isString())
         {
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
         }
 
         auto unHexed = strUnHex(txBlob.asString());
         if (!unHexed || unHexed->empty())
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
 
         try
         {
@@ -211,7 +228,7 @@ getTxJsonFromParams(json::Value const& params)
         }
         catch (std::runtime_error const&)
         {
-            return rpc::invalidFieldError(jss::tx_blob);
+            return std::unexpected(rpc::invalidFieldError(jss::tx_blob));
         }
     }
     else if (params.isMember(jss::tx_json))
@@ -219,28 +236,38 @@ getTxJsonFromParams(json::Value const& params)
         txJson = params[jss::tx_json];
         if (!txJson.isObject())
         {
-            return rpc::objectFieldError(jss::tx_json);
+            return std::unexpected(rpc::objectFieldError(jss::tx_json));
         }
     }
     else
     {
-        return rpc::makeParamError("Neither `tx_blob` nor `tx_json` included.");
+        return std::unexpected(rpc::makeParamError("Neither `tx_blob` nor `tx_json` included."));
     }
 
     // basic sanity checks for transaction shape
     if (!txJson.isMember(jss::TransactionType))
     {
-        return rpc::missingFieldError("tx.TransactionType");
+        return std::unexpected(rpc::missingFieldError("tx.TransactionType"));
     }
 
     if (!txJson.isMember(jss::Account))
     {
-        return rpc::missingFieldError("tx.Account");
+        return std::unexpected(rpc::missingFieldError("tx.Account"));
     }
 
     return txJson;
 }
 
+/**
+ * Applies @p transaction to a copy of the open ledger as a dry run.
+ *
+ * @param context The request, read for `binary`.
+ * @param transaction The transaction to apply.
+ * @return The engine result with `applied` and `ledger_index`, and the
+ *         transaction as `tx_blob` when `binary` is true, otherwise as
+ *         `tx_json`. Its metadata follows as `meta_blob` or `meta` when
+ *         the engine produced any.
+ */
 static json::Value
 simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
 {
@@ -267,7 +294,7 @@ simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
     }
     else
     {
-        // shouldn't be hit
+        // transResultInfo knows every result of the transaction engine.
         // LCOV_EXCL_START
         jvResult[jss::engine_result] = "unknown";
         jvResult[jss::engine_result_code] = result.ter;
@@ -308,10 +335,6 @@ simulateTxn(rpc::JsonContext& context, std::shared_ptr<Transaction> transaction)
     return jvResult;
 }
 
-// {
-//   tx_blob: <string> XOR tx_json: <object>,
-//   binary: <bool>
-// }
 json::Value
 doSimulate(rpc::JsonContext& context)
 {
@@ -334,9 +357,10 @@ doSimulate(rpc::JsonContext& context)
     }
 
     // get JSON equivalent of transaction
-    txJson = getTxJsonFromParams(context.params);
-    if (txJson.isMember(jss::error))
-        return txJson;
+    auto fromParams = getTxJsonFromParams(context.params);
+    if (!fromParams)
+        return std::move(fromParams.error());
+    txJson = std::move(*fromParams);
 
     // autofill fields if they're not included (e.g. `Fee`, `Sequence`)
     if (auto error = autofillTx(txJson, context))
@@ -354,7 +378,7 @@ doSimulate(rpc::JsonContext& context)
     catch (std::exception& e)
     {
         json::Value jvResult = json::ValueType::Object;
-        jvResult[jss::error] = "invalidTransaction";
+        rpc::injectVersionedError(RpcInvalidTransaction, context.apiVersion, jvResult);
         jvResult[jss::error_exception] = e.what();
         return jvResult;
     }
@@ -387,15 +411,13 @@ doSimulate(rpc::JsonContext& context)
     {
         return simulateTxn(context, transaction);
     }
-    // LCOV_EXCL_START this is just in case, so xrpld doesn't crash
     catch (std::exception const& e)
     {
         json::Value jvResult = json::ValueType::Object;
-        jvResult[jss::error] = "internalSimulate";
+        rpc::injectVersionedError(RpcInternalSimulate, context.apiVersion, jvResult);
         jvResult[jss::error_exception] = e.what();
         return jvResult;
     }
-    // LCOV_EXCL_STOP
 }
 
 }  // namespace xrpl
