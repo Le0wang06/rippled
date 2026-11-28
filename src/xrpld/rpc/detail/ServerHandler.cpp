@@ -57,6 +57,7 @@
 #include <boost/beast/http/verb.hpp>
 #include <boost/beast/websocket/impl/rfc6455.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <boost/container/small_vector.hpp>
 #include <boost/system/detail/error_code.hpp>
 
 #include <algorithm>
@@ -130,6 +131,10 @@ constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a suppor
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 constexpr std::string_view kBatchIsMalformed = "Malformed batch request";
 constexpr std::string_view kBatchHasTooManyEntries = "Batch has too many entries";
+constexpr std::string_view kBatchVersionsDiffer = "Batch entries name different versions";
+constexpr std::string_view kBatchEntryNamesVersionInParams =
+    "Batch entry names api_version in params";
+constexpr std::string_view kRequestNamesVersionInParams = "Request names api_version in params";
 constexpr std::string_view kThresholdIsExceeded = "threshold exceeded";
 /** @} */
 
@@ -686,31 +691,42 @@ ServerHandler::processSession(
 namespace {
 
 /**
- * Where a request has the object that its handler reads.
+ * How a request names its parameters, its API version and its admin login.
  */
 enum class RequestForm {
     /**
-     * A request that is the whole body. `params` has the object.
+     * A request that is the whole body. `params` has the three. A request
+     * that names a version of rpc::kApiMinimumSpecVersion or above names it
+     * at its top level only.
      */
     Lone,
     /**
-     * An entry of a `method: "batch"` body. The entry itself is the object.
+     * An entry of a `method: "batch"` body below rpc::kApiMinimumSpecVersion.
+     * The entry itself is the parameter object.
      */
     LegacyEntry,
+    /**
+     * An entry of a `method: "batch"` body that is served at
+     * rpc::kApiMinimumSpecVersion or above. `params` has the parameters and
+     * the admin login when the entry has that member, else the entry itself
+     * has them. The entry names its version at its top level only.
+     */
+    SpecEntry,
 };
 
 }  // namespace
 
 /**
- * Returns the object in which a request presents its API version and its
- * admin login, before the form of `params` is checked.
+ * Returns the object in which a request presents its admin login, and its
+ * API version below rpc::kApiMinimumSpecVersion, before the form of `params`
+ * is checked.
  *
  * That is `params` when it is an object, or the first element of a non-empty
  * array. An entry of a `method: "batch"` body with no `params` member is
  * itself that object. A RequestForm::LegacyEntry does not present the two in
  * a `params` that is an object. Each other form gives an empty object.
  *
- * @param request The lone request or the batch entry, an object.
+ * @param request The lone request or the batch entry.
  * @param form The form of @p request.
  * @return An object, or null for `params: [null]`. The result refers into
  *         @p request or to a static empty object.
@@ -719,6 +735,8 @@ static json::Value const&
 requestParams(json::Value const& request, RequestForm form)
 {
     static json::Value const kNoParams{json::ValueType::Object};
+    if (!request.isObject())
+        return kNoParams;
     if (form != RequestForm::Lone && !request.isMember(jss::params))
         return request;
 
@@ -739,7 +757,13 @@ requestParams(json::Value const&&, RequestForm) = delete;
  * Returns the object that the handler of @p request reads.
  *
  * `params` has that object: the object itself, or an array that holds it. A
- * RequestForm::LegacyEntry is itself that object.
+ * RequestForm::LegacyEntry is itself that object, and so is a
+ * RequestForm::SpecEntry with no `params` member. The parameters of a
+ * RequestForm::SpecEntry get the `jsonrpc`, `ripplerpc` and `id` of the
+ * entry, which the reply needs. They replace the same members of `params`.
+ *
+ * For a RequestForm::SpecEntry an empty array is an empty object. For each
+ * other form `null` and an empty string, array or object are an empty object.
  *
  * @param request The lone request or the batch entry, an object.
  * @param form The form of @p request.
@@ -749,20 +773,112 @@ requestParams(json::Value const&&, RequestForm) = delete;
 static std::expected<json::Value, Rejection>
 dispatchParams(json::Value const& request, RequestForm form)
 {
-    if (form == RequestForm::LegacyEntry)
+    if (form == RequestForm::LegacyEntry ||
+        (form == RequestForm::SpecEntry && !request.isMember(jss::params)))
         return request;
 
     json::Value params = request[jss::params];
-    if (!params)
-        return json::Value{json::ValueType::Object};
-    if (params.isObject())
-        return params;
-    if (!params.isArray() || params.size() != 1 || !params[0u].isObjectOrNull())
+    // `operator bool` is false for null and for an empty string, array or object.
+    bool const empty =
+        form == RequestForm::SpecEntry ? params.isArray() && params.size() == 0 : !params;
+    if (empty)
+    {
+        params = json::Value{json::ValueType::Object};
+    }
+    else if (params.isArray() && params.size() == 1 && params[0u].isObjectOrNull())
+    {
+        json::Value first = std::move(params[0u]);
+        params = std::move(first);
+    }
+    else if (!params.isObject())
     {
         return std::unexpected(
             Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
     }
-    return std::move(params[0u]);
+
+    if (form == RequestForm::SpecEntry)
+    {
+        for (auto const& name : {jss::jsonrpc, jss::ripplerpc, jss::id})
+        {
+            if (request.isMember(name))
+                params[name] = request[name];
+        }
+    }
+    return params;
+}
+
+/**
+ * Returns whether a top-level `api_version` is one that a lone request or a
+ * `method: "batch"` body can name there.
+ *
+ * @param named The value of the member.
+ * @return True for an integer of rpc::kApiMinimumSpecVersion or above.
+ */
+static bool
+namesSpecVersion(json::Value const& named)
+{
+    return (named.isUInt() || (named.isInt() && named.asInt() > 0)) &&
+        named.asUInt() >= rpc::kApiMinimumSpecVersion;
+}
+
+/**
+ * Returns whether a request has an `api_version` member in its `params`.
+ *
+ * @param request The lone request or the batch entry. An entry need not be an
+ *        object.
+ * @return True when `params` is an object, or an array whose first element is
+ *         an object, that has the member with any value.
+ */
+static bool
+namesVersionInParams(json::Value const& request)
+{
+    return requestParams(request, RequestForm::Lone).isMember(jss::api_version);
+}
+
+/**
+ * Reads the API version that a JSON-RPC @p request names.
+ *
+ * A version of rpc::kApiMinimumSpecVersion or above is named at a top level
+ * only. A RequestForm::Lone names such a version at its top level. Each
+ * other RequestForm::Lone names its version in its parameters. A
+ * RequestForm::SpecEntry names its version at its top level. A
+ * RequestForm::LegacyEntry names it in its parameters, and at its top level
+ * when the parameters name no version or version 1.
+ *
+ * @param request The lone request or the batch entry. An entry need not be an
+ *        object.
+ * @param form The form of @p request.
+ * @param betaEnabled Whether the server serves the beta version.
+ * @return The version, rpc::kApiInvalidVersion for a version that the server
+ *         does not serve, or nullopt when the request names no version. A
+ *         RequestForm::LegacyEntry that names none gives
+ *         rpc::kApiVersionIfUnspecified.
+ * @note The result is rpc::kApiInvalidVersion also for a version of
+ *       rpc::kApiMinimumSpecVersion or above that the parameters or a
+ *       RequestForm::LegacyEntry name.
+ */
+static std::optional<unsigned>
+apiVersionOf(json::Value const& request, RequestForm form, bool betaEnabled)
+{
+    if (form == RequestForm::SpecEntry)
+    {
+        if (!request.isObject() || !request.isMember(jss::api_version))
+            return std::nullopt;
+        return rpc::getAPIVersionNumber(request, betaEnabled);
+    }
+
+    // The const `operator[]` gives null for an absent member.
+    if (form == RequestForm::Lone && namesSpecVersion(request[jss::api_version]))
+        return rpc::getAPIVersionNumber(request, betaEnabled);
+
+    auto const& params = requestParams(request, form);
+    if (form == RequestForm::Lone && !params.isMember(jss::api_version))
+        return std::nullopt;
+
+    auto named = rpc::getAPIVersionNumber(params, betaEnabled);
+    if (form == RequestForm::LegacyEntry && named == rpc::kApiVersionIfUnspecified)
+        named = rpc::getAPIVersionNumber(request, betaEnabled);
+    return named < rpc::kApiMinimumSpecVersion ? named : rpc::kApiInvalidVersion.value;
 }
 
 namespace {
@@ -1004,11 +1120,28 @@ enum class BodyForm {
 };
 
 /**
- * The form of a request body.
+ * The form of a request body, and the API version of each request in it.
  */
 struct BodyShape
 {
     BodyForm form = BodyForm::Lone;  ///< The form of the body.
+
+    /**
+     * The form of each request in the body.
+     */
+    RequestForm requestForm = RequestForm::Lone;
+
+    /**
+     * The one version of a batch body that is served at
+     * rpc::kApiMinimumSpecVersion or above. An entry that names no version is
+     * served at it.
+     */
+    std::optional<unsigned> version;
+
+    /**
+     * What apiVersionOf() gives for each request, in the order of the body.
+     */
+    boost::container::small_vector<std::optional<unsigned>, rpc::tuning::kMaxBatchEntries> named;
 };
 
 /**
@@ -1022,18 +1155,50 @@ struct RefusedBody
 }  // namespace
 
 /**
- * Finds the form of a request body.
+ * Finds the form of a request body and the API version that each request in
+ * it names.
+ *
+ * A `method: "batch"` body is served at one version when its top level names
+ * a served version of rpc::kApiMinimumSpecVersion or above. Its entries are
+ * then RequestForm::SpecEntry, and an entry that has an `api_version` in its
+ * `params` refuses the body. Each other such body serves each
+ * RequestForm::LegacyEntry at the version of the entry.
+ *
+ * A lone request is refused when it names a served version of
+ * rpc::kApiMinimumSpecVersion or above at its top level and has an
+ * `api_version` in its `params`, and when its `params` names such a version
+ * and its top level names none.
  *
  * @param body The parsed body, an object.
- * @return The form, or the refusal of a `method: "batch"` body whose `params`
- *         is not an array, has no entry or has more than
- *         rpc::tuning::kMaxBatchEntries entries.
+ * @param betaEnabled Whether the server serves the beta version.
+ * @return The form, or the refusal of the body.
  */
 [[nodiscard]] static std::expected<BodyShape, RefusedBody>
-screenBody(json::Value const& body)
+screenBody(json::Value const& body, bool betaEnabled)
 {
+    BodyShape shape;
     if (!body.isMember(jss::method) || body[jss::method] != "batch")
-        return BodyShape{};
+    {
+        auto const named = apiVersionOf(body, RequestForm::Lone, betaEnabled);
+        // The const `operator[]` gives null for an absent member. The version reader gives a
+        // version of rpc::kApiMinimumSpecVersion or above only when the server serves it.
+        bool const misplaced = namesSpecVersion(body[jss::api_version])
+            ? named != rpc::kApiInvalidVersion && namesVersionInParams(body)
+            : rpc::getAPIVersionNumber(requestParams(body, RequestForm::Lone), betaEnabled) >=
+                rpc::kApiMinimumSpecVersion;
+        if (misplaced)
+            return std::unexpected(RefusedBody{.reason = kRequestNamesVersionInParams});
+        shape.named.push_back(named);
+        return shape;
+    }
+    shape.form = BodyForm::MethodBatch;
+
+    if (body.isMember(jss::api_version) && namesSpecVersion(body[jss::api_version]))
+    {
+        shape.version = rpc::getAPIVersionNumber(body, betaEnabled);
+        if (shape.version == rpc::kApiInvalidVersion)
+            return std::unexpected(RefusedBody{.reason = jss::invalid_API_version.cStr()});
+    }
 
     auto const& entries = body[jss::params];
     if (!entries.isArray())
@@ -1045,7 +1210,19 @@ screenBody(json::Value const& body)
     if (entries.size() > rpc::tuning::kMaxBatchEntries)
         return std::unexpected(RefusedBody{.reason = kBatchHasTooManyEntries});
 
-    return BodyShape{.form = BodyForm::MethodBatch};
+    // In a body with one version, an entry that names a version that the server does not serve
+    // gets its own rejection.
+    shape.requestForm = shape.version ? RequestForm::SpecEntry : RequestForm::LegacyEntry;
+    for (auto const& entry : entries)
+    {
+        if (shape.version && namesVersionInParams(entry))
+            return std::unexpected(RefusedBody{.reason = kBatchEntryNamesVersionInParams});
+        auto const named = apiVersionOf(entry, shape.requestForm, betaEnabled);
+        if (shape.version && named && named != rpc::kApiInvalidVersion && named != shape.version)
+            return std::unexpected(RefusedBody{.reason = kBatchVersionsDiffer});
+        shape.named.push_back(named);
+    }
+    return shape;
 }
 
 void
@@ -1086,7 +1263,7 @@ ServerHandler::processRequest(
     // The secrets of the request are marked before its first log line.
     json::markSecretMembers(jsonOrig, json::SecretOrigin::Request);
 
-    auto const shape = screenBody(jsonOrig);
+    auto const shape = screenBody(jsonOrig, app_.config().betaRpcApi);
     if (!shape)
     {
         payerWithoutRole().charge(resource::kFeeMalformedRpc);
@@ -1094,7 +1271,6 @@ ServerHandler::processRequest(
         return;
     }
     bool const batch = shape->form != BodyForm::Lone;
-    auto const form = batch ? RequestForm::LegacyEntry : RequestForm::Lone;
     unsigned const size = batch ? jsonOrig[jss::params].size() : 1;
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
@@ -1109,6 +1285,11 @@ ServerHandler::processRequest(
     for (unsigned i = 0; i < size; ++i)
     {
         json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
+
+        // A request that names no version is served at the version of its body, if the body has
+        // one.
+        unsigned const apiVersion =
+            shape->named[i].value_or(shape->version.value_or(rpc::kApiVersionIfUnspecified));
 
         // Charges `payer` and answers a rejected request. A batch entry gets its error object in
         // the reply array, and a lone request gets the HTTP reply. Returns true when the loop
@@ -1141,15 +1322,8 @@ ServerHandler::processRequest(
             continue;
         }
 
-        // A request presents its version and its admin login with its parameters.
-        json::Value const& presented = requestParams(jsonRPC, form);
-        unsigned apiVersion = rpc::getAPIVersionNumber(presented, app_.config().betaRpcApi);
-
-        if (apiVersion == rpc::kApiVersionIfUnspecified && batch)
-        {
-            // for batch request, api_version may be at a different level
-            apiVersion = rpc::getAPIVersionNumber(jsonRPC, app_.config().betaRpcApi);
-        }
+        // A request presents its admin login with its parameters.
+        json::Value const& presented = requestParams(jsonRPC, shape->requestForm);
 
         if (apiVersion == rpc::kApiInvalidVersion)
         {
@@ -1222,7 +1396,7 @@ ServerHandler::processRequest(
             continue;
         }
 
-        auto dispatched = dispatchParams(jsonRPC, form);
+        auto dispatched = dispatchParams(jsonRPC, shape->requestForm);
         if (!dispatched)
         {
             if (!reject(dispatched.error(), usage))

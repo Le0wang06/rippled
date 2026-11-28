@@ -242,7 +242,24 @@ class SecretCanary_test : public beast::unit_test::Suite
     }
 
     /**
-     * Builds a JSON-RPC request that carries its parameters in `params`.
+     * Returns whether the parameters of a request name an API version that a
+     * request names at its top level only.
+     *
+     * @param params The parameters.
+     * @return True for an `api_version` of rpc::kApiMinimumSpecVersion or
+     *         above.
+     */
+    static bool
+    namesSpecVersion(json::Value const& params)
+    {
+        return params.isMember(jss::api_version) &&
+            params[jss::api_version].asUInt() >= rpc::kApiMinimumSpecVersion;
+    }
+
+    /**
+     * Builds a JSON-RPC request that carries its parameters in `params`. An
+     * `api_version` of rpc::kApiMinimumSpecVersion or above is beside the
+     * method.
      *
      * @param method The command.
      * @param entry The parameters and the `id`.
@@ -254,14 +271,17 @@ class SecretCanary_test : public beast::unit_test::Suite
     {
         json::Value request{json::ValueType::Object};
         request[jss::method] = method;
+        json::Value params = entry.params;
+        if (namesSpecVersion(params))
+            request[jss::api_version] = params.removeMember(jss::api_version);
         if (inArray)
         {
             request[jss::params] = json::Value{json::ValueType::Array};
-            request[jss::params].append(entry.params);
+            request[jss::params].append(params);
         }
         else
         {
-            request[jss::params] = entry.params;
+            request[jss::params] = params;
         }
         if (!entry.id.isNull())
             request[jss::id] = entry.id;
@@ -329,6 +349,8 @@ class SecretCanary_test : public beast::unit_test::Suite
                     [](std::string const& method, Entries e) {
                         json::Value body{json::ValueType::Object};
                         body[jss::method] = "batch";
+                        if (namesSpecVersion(e[1].params))
+                            body[jss::api_version] = e[1].params[jss::api_version];
                         body[jss::params] = json::Value{json::ValueType::Array};
                         // Below API version 3 a batch entry is itself the argument object.
                         // The first entry has its fields in `params`, which no handler reads.

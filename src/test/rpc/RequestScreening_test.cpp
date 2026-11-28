@@ -56,6 +56,9 @@ class RequestScreening_test : public beast::unit_test::Suite
     [[nodiscard]] static std::vector<UnreadBody>
     unreadBodies()
     {
+        json::Value tooManyAtVersion3 = makeBatch(std::vector<json::Value>(101, 7));
+        tooManyAtVersion3[jss::api_version] = 3u;
+
         // A body that does not parse, or that has only whitespace, is answered with the reason
         // of the reader.
         return {
@@ -102,6 +105,45 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .label = "lone request at a version that is not served",
                 .body = R"({"method":"ping","params":[{"api_version":99}]})",
                 .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "lone request with a top-level version that is not served",
+                .body = R"({"method":"ping","api_version":99})",
+                .reason = "invalid_API_version\r\n",
+            },
+            // The top-level version of a batch is checked before its entries are counted.
+            UnreadBody{
+                .label = "batch with a top-level version that is not served",
+                .body = R"({"method":"batch","api_version":99,"params":[{"method":"ping"}]})",
+                .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "batch with a top-level version that is not served and no array",
+                .body = R"({"method":"batch","api_version":99,"params":7})",
+                .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "batch with a top-level version that is not served and no entry",
+                .body = R"({"method":"batch","api_version":99,"params":[]})",
+                .reason = "invalid_API_version\r\n",
+            },
+            UnreadBody{
+                .label = "batch at versions 3 and 2",
+                .body = R"({"method":"batch","api_version":3,"params":[{"method":"ping"},)"
+                        R"({"method":"ping","api_version":2}]})",
+                .reason = "Batch entries name different versions\r\n",
+            },
+            UnreadBody{
+                .label = "batch at version 3 with an api_version in the params of an entry",
+                .body = R"({"method":"batch","api_version":3,"params":[{"method":"ping"},)"
+                        R"({"method":"ping","params":{"api_version":3}}]})",
+                .reason = "Batch entry names api_version in params\r\n",
+            },
+            // The entries are counted before one is read.
+            UnreadBody{
+                .label = "batch at version 3 with 101 entries",
+                .body = to_string(tooManyAtVersion3),
+                .reason = "Batch has too many entries\r\n",
             },
         };
     }

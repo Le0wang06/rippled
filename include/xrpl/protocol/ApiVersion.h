@@ -20,7 +20,11 @@ namespace xrpl {
  * the config the range extends to kApiBetaVersion.
  *
  * A request naming no version is served at kApiVersionIfUnspecified, which is 1
- * because a request wanting any later version states it.
+ * because a request wanting any later version states it. A WebSocket message
+ * names it at its top level. A JSON-RPC request names a version below
+ * kApiMinimumSpecVersion in its parameters, and a version from
+ * kApiMinimumSpecVersion at its top level only. An entry of a
+ * `method: "batch"` body that has no `params` member is its own parameters.
  */
 
 namespace rpc {
@@ -35,6 +39,14 @@ static constexpr auto kApiVersionIfUnspecified = kApiVersion<1>;
 static constexpr auto kApiCommandLineVersion = kApiVersion<1>;  // TODO Bump to 2 later
 static constexpr auto kApiBetaVersion = kApiVersion<3>;
 static constexpr auto kApiMaximumValidVersion = kApiBetaVersion;
+
+/**
+ * The first API version at which a lone JSON-RPC request or a
+ * `method: "batch"` body can name its version at its top level, and at which
+ * a batch body is served at one version. It is not kApiBetaVersion, which is
+ * the version that needs [beta_rpc_api].
+ */
+static constexpr auto kApiMinimumSpecVersion = kApiVersion<3>;
 
 static_assert(kApiInvalidVersion < kApiMinimumSupportedVersion);
 static_assert(

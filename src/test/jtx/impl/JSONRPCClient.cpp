@@ -172,7 +172,18 @@ public:
             if (params)
             {
                 json::Value& ja = jr[jss::params] = json::ValueType::Array;
-                ja.append(params);
+                json::Value& sent = ja.append(params);
+                // A version of rpc::kApiMinimumSpecVersion or above is named beside the method.
+                if (sent.isObject() && sent.isMember(jss::api_version))
+                {
+                    json::Value const named = sent[jss::api_version];
+                    if ((named.isUInt() || (named.isInt() && named.asInt() > 0)) &&
+                        named.asUInt() >= rpc::kApiMinimumSpecVersion)
+                    {
+                        jr[jss::api_version] = named;
+                        sent.removeMember(jss::api_version);
+                    }
+                }
             }
             req.body() = to_string(jr);
         }
