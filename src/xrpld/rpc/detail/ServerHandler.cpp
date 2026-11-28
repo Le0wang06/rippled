@@ -127,6 +127,7 @@ constexpr std::string_view kLegacyMethodIsNotString = "method is not string";
 constexpr std::string_view kMethodIsEmpty = "method is empty";
 constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
 constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
+constexpr std::string_view kParamsAreUnparsable = "params unparsable";
 /** @} */
 
 /**
@@ -670,6 +671,88 @@ ServerHandler::processSession(
 namespace {
 
 /**
+ * Where a request has the object that its handler reads.
+ */
+enum class RequestForm {
+    /**
+     * A request that is the whole body. `params` has the object.
+     */
+    Lone,
+    /**
+     * An entry of a `method: "batch"` body. The entry itself is the object.
+     */
+    LegacyEntry,
+};
+
+}  // namespace
+
+/**
+ * Returns the object in which a request presents its API version and its
+ * admin login, before the form of `params` is checked.
+ *
+ * That is `params` when it is an object, or the first element of a non-empty
+ * array. An entry of a `method: "batch"` body with no `params` member is
+ * itself that object. A RequestForm::LegacyEntry does not present the two in
+ * a `params` that is an object. Each other form gives an empty object.
+ *
+ * @param request The lone request or the batch entry, an object.
+ * @param form The form of @p request.
+ * @return An object, or null for `params: [null]`. The result refers into
+ *         @p request or to a static empty object.
+ */
+static json::Value const&
+requestParams(json::Value const& request, RequestForm form)
+{
+    static json::Value const kNoParams{json::ValueType::Object};
+    if (form != RequestForm::Lone && !request.isMember(jss::params))
+        return request;
+
+    auto const& params = request[jss::params];
+    if (params.isArray() && params.size() > 0 && params[0u].isObjectOrNull())
+        return params[0u];
+    if (form != RequestForm::LegacyEntry && params.isObject())
+        return params;
+
+    return kNoParams;
+}
+
+// The result of requestParams() refers into the request, so a temporary request is refused.
+static json::Value const&
+requestParams(json::Value const&&, RequestForm) = delete;
+
+/**
+ * Returns the object that the handler of @p request reads.
+ *
+ * `params` has that object: the object itself, or an array that holds it. A
+ * RequestForm::LegacyEntry is itself that object.
+ *
+ * @param request The lone request or the batch entry, an object.
+ * @param form The form of @p request.
+ * @return The parameters, or the rejection of a `params` that has another
+ *         form.
+ */
+static std::expected<json::Value, Rejection>
+dispatchParams(json::Value const& request, RequestForm form)
+{
+    if (form == RequestForm::LegacyEntry)
+        return request;
+
+    json::Value params = request[jss::params];
+    if (!params)
+        return json::Value{json::ValueType::Object};
+    if (params.isObject())
+        return params;
+    if (!params.isArray() || params.size() != 1 || !params[0u].isObjectOrNull())
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcInvalidParams, .reason = kParamsAreUnparsable});
+    }
+    return std::move(params[0u]);
+}
+
+namespace {
+
+/**
  * Version of the JSON-RPC reply envelope, which the `ripplerpc` request
  * parameter selects. No handler reads it.
  */
@@ -932,6 +1015,7 @@ ServerHandler::processRequest(
         }
         size = jsonOrig[jss::params].size();
     }
+    auto const form = batch ? RequestForm::LegacyEntry : RequestForm::Lone;
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     // A batch has the HTTP status 200. Only a lone request selects the status.
@@ -967,13 +1051,9 @@ ServerHandler::processRequest(
             continue;
         }
 
-        unsigned apiVersion = rpc::kApiVersionIfUnspecified;
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][0u].isObject())
-        {
-            apiVersion = rpc::getAPIVersionNumber(
-                jsonRPC[jss::params][json::UInt(0)], app_.config().betaRpcApi);
-        }
+        // A request presents its version and its admin login with its parameters.
+        json::Value const& presented = requestParams(jsonRPC, form);
+        unsigned apiVersion = rpc::getAPIVersionNumber(presented, app_.config().betaRpcApi);
 
         if (apiVersion == rpc::kApiVersionIfUnspecified && batch)
         {
@@ -999,21 +1079,11 @@ ServerHandler::processRequest(
         json::Value const& method = jsonRPC[jss::method];
         std::string const strMethod = method.isString() ? method.asString() : std::string{};
 
-        auto role = Role::FORBID;
         auto required = Role::FORBID;
         if (method.isString())
             required = rpc::roleRequired(apiVersion, app_.config().betaRpcApi, strMethod);
 
-        if (jsonRPC.isMember(jss::params) && jsonRPC[jss::params].isArray() &&
-            jsonRPC[jss::params].size() > 0 && jsonRPC[jss::params][json::UInt(0)].isObjectOrNull())
-        {
-            role = requestRole(
-                required, port, jsonRPC[jss::params][json::UInt(0)], remoteIPAddress, user);
-        }
-        else
-        {
-            role = requestRole(required, port, json::ValueType::Object, remoteIPAddress, user);
-        }
+        auto const role = requestRole(required, port, presented, remoteIPAddress, user);
 
         auto usage =
             requestInboundEndpoint(resourceManager_, remoteIPAddress, role, user, forwardedFor);
@@ -1054,41 +1124,15 @@ ServerHandler::processRequest(
             continue;
         }
 
-        // Extract request parameters from the request Json as `params`.
-        //
-        // If the field "params" is empty, `params` is an empty object.
-        //
-        // Otherwise, that field must be an array of length 1 (why?)
-        // and we take that first entry and validate that it's an object.
-        json::Value params;
-        if (!batch)
+        auto dispatched = dispatchParams(jsonRPC, form);
+        if (!dispatched)
         {
-            params = jsonRPC[jss::params];
-            if (!params)
-            {
-                params = json::Value(json::ValueType::Object);
-            }
-            else if (!params.isArray() || params.size() != 1)
-            {
-                usage.charge(resource::kFeeMalformedRpc);
-                httpTextReply(400, "params unparsable", output, rpcJ);
+            usage.charge(resource::kFeeMalformedRpc);
+            if (!reject(dispatched.error()))
                 return;
-            }
-            else
-            {
-                params = std::move(params[0u]);
-                if (!params.isObjectOrNull())
-                {
-                    usage.charge(resource::kFeeMalformedRpc);
-                    httpTextReply(400, "params unparsable", output, rpcJ);
-                    return;
-                }
-            }
+            continue;
         }
-        else  // batch
-        {
-            params = jsonRPC;
-        }
+        json::Value& params = *dispatched;
 
         auto const envelope = selectEnvelope(params);
         if (!envelope)

@@ -33,6 +33,10 @@ Version 3.6.0 is not yet released.
 - The `ripplerpc` request field, which selects the shape of the JSON-RPC reply envelope, must be `"1.0"`, `"2.0"` or `"3.0"`. A lone request with a different string gets HTTP 400 and the plain text `ripplerpc is not a supported version`, and is charged as a malformed request. An entry of a `"method": "batch"` request with such a value gets that text with code -32602 in its own reply, and the batch gets HTTP 200. This applies to the JSON-RPC (HTTP) transport at every API version. A WebSocket request is not checked. A client that sends a different value, for example `"2"`, `"2.00"` or `"abc"`, must send one of the three values or omit the field. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 - A request body that the JSON-RPC (HTTP) transport rejects before it reads a request gets one of three plain texts at HTTP 400, at every API version. A body above the size limit gets `Request is too large`. A body that is `{}` or `null` gets `Request is empty`. Each other body that does not parse gets `Unable to parse request: ` and the message of the parser. The two new texts replace `Unable to parse request: ` with no message. ([#8495](https://github.com/XRPLF/rippled/pull/8495))
 
+### Additions in 3.6.0
+
+- A JSON-RPC (HTTP) request can send `params` as an object, `"params": {"account": "r..."}`, in addition to an array of one object. This applies to every API version. The server reads `api_version` and the admin credentials from that object. An entry of a `"method": "batch"` request has its arguments at the top level of the entry. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
+
 ### Bugfixes in 3.6.0
 
 - `log_level`: The `severity` and `partition` parameters now return `invalidParams` when supplied with non-string values, instead of causing an internal error. ([#7595](https://github.com/XRPLF/rippled/pull/7595))
@@ -50,6 +54,8 @@ Version 3.6.0 is not yet released.
 - The command line client reports a reply with the HTTP status 400 and a plain-text body as `invalidParams`, with the text of the server in `error_what`. ([#8494](https://github.com/XRPLF/rippled/pull/8494))
 - In a JSON-RPC (HTTP) request, a `method` member inside `params` that is not a string names no command: the reply is `unknownCmd`, at API versions 1 and 2. The same applies to a `command` or `method` member of an `[rpc_startup]` command. A WebSocket request with such a member gets `missingCommand`. ([#8783](https://github.com/XRPLF/rippled/pull/8783))
 - `batch`: Each entry of a `"method": "batch"` request reports the role and the user name that it reports when sent alone. ([#8496](https://github.com/XRPLF/rippled/pull/8496))
+- `batch`: The server reads `admin_user` and `admin_password` of an entry of a `"method": "batch"` request from the entry itself when the entry has no `params` member. This applies to the JSON-RPC (HTTP) transport at every API version. The command line client adds the two values of its configuration to each entry of a `json2` batch. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
+- `sign`, `sign_for`, `submit` and `submit_multisigned`: when the server has no current ledger, the error is `noCurrent` at API version 1 and `notSynced` at API version 2, by the version that the request is served at. This applies also to an entry of a `"method": "batch"` request that names its version in `params`. ([#8497](https://github.com/XRPLF/rippled/pull/8497))
 
 ## XRP Ledger server version 3.5.0
 

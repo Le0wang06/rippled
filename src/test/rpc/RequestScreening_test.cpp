@@ -8,6 +8,7 @@
 #include <xrpld/core/Config.h>
 #include <xrpld/rpc/detail/Tuning.h>
 
+#include <xrpl/basics/FileUtilities.h>
 #include <xrpl/beast/unit_test/suite.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/config/Constants.h>
@@ -439,6 +440,328 @@ class RequestScreening_test : public beast::unit_test::Suite
         BEAST_EXPECT(occurrences(logs, std::format("start command: ping, user: {}", kUser)) == 3);
     }
 
+    /**
+     * @param reply The reply to a `ping`, or one entry of a batch reply.
+     * @return True if `ping` reports the admin role.
+     */
+    [[nodiscard]] static bool
+    isAdmin(json::Value const& reply)
+    {
+        return memberOf(memberOf(reply, jss::result), jss::role) == "admin";
+    }
+
+    /**
+     * @param reply The reply to a `ping`, or one entry of a batch reply.
+     * @return True if `ping` is served and reports no role.
+     */
+    [[nodiscard]] static bool
+    hasNoRole(json::Value const& reply)
+    {
+        auto const& result = memberOf(reply, jss::result);
+        return memberOf(result, jss::status) == jss::success && !result.isMember(jss::role);
+    }
+
+    /**
+     * @param reply The reply to a `ledger_accept`, or one entry of a batch
+     *        reply.
+     * @return True if the command ran.
+     */
+    [[nodiscard]] static bool
+    accepted(json::Value const& reply)
+    {
+        return memberOf(reply, jss::result).isMember(jss::ledger_current_index);
+    }
+
+    void
+    testParamsByName()
+    {
+        testcase("A lone request can send its parameters as an object");
+
+        using namespace jtx;
+        Env env{*this};
+
+        json::Value account(json::ValueType::Object);
+        account[jss::account] = env.master.human();
+
+        json::Value byName;
+        byName[jss::method] = "account_info";
+        byName[jss::params] = account;
+
+        // The object form and the array form give the same result.
+        for (auto const& request : {byName, makeRequest("account_info", account)})
+        {
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kOk, reply.body);
+            BEAST_EXPECTS(
+                memberOf(
+                    memberOf(memberOf(reply.json, jss::result), jss::account_data), jss::Account) ==
+                    env.master.human(),
+                reply.body);
+        }
+
+        // `tx_history` is a command of version 1 only, so the reply shows that the version is read
+        // from the object.
+        for (auto const version : {1u, 2u})
+        {
+            json::Value request;
+            request[jss::method] = "tx_history";
+            request[jss::params][jss::start] = 0;
+            request[jss::params][jss::api_version] = version;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(
+                (memberOf(memberOf(reply.json, jss::result), jss::error) == "unknownCmd") ==
+                    (version == 2u),
+                reply.body);
+        }
+
+        // A value that is empty is an empty parameter object.
+        for (auto const& empty :
+             {json::Value{}, json::Value{""}, json::Value{json::ValueType::Array}})
+        {
+            json::Value request;
+            request[jss::method] = "ping";
+            request[jss::params] = empty;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kOk, to_string(empty));
+        }
+
+        // Each other form is refused.
+        json::Value twoObjects(json::ValueType::Array);
+        twoObjects.append(json::ValueType::Object);
+        twoObjects.append(json::ValueType::Object);
+        json::Value oneNumber(json::ValueType::Array);
+        oneNumber.append(1);
+        for (auto const& params : {json::Value{7}, oneNumber, twoObjects})
+        {
+            json::Value request;
+            request[jss::method] = "ping";
+            request[jss::params] = params;
+            auto const reply = post(env, request);
+            BEAST_EXPECTS(reply.status == kBadRequest, to_string(params));
+            BEAST_EXPECTS(reply.body == "params unparsable\r\n", to_string(params));
+        }
+    }
+
+    void
+    testABatchEntryIsItsOwnParameterObject()
+    {
+        testcase("The handler of a method:batch entry reads the members of the entry");
+
+        using namespace jtx;
+        Env env{*this};
+
+        json::Value account(json::ValueType::Object);
+        account[jss::account] = env.master.human();
+
+        // The handler does not read an object in `params`.
+        json::Value byName;
+        byName[jss::method] = "account_info";
+        byName[jss::params] = account;
+
+        // The handler reads the account of the entry, not the account in `params`.
+        json::Value both = account;
+        both[jss::method] = "account_info";
+        both[jss::params][jss::account] = "bogus";
+
+        // `params` of each form is accepted, because the handler does not read it.
+        json::Value number;
+        number[jss::method] = "ping";
+        number[jss::params] = 7;
+
+        auto const posted = post(env, makeBatch({byName, both, number}));
+        auto const& reply = expectEntries(*this, posted, 3);
+        BEAST_EXPECTS(
+            memberOf(memberOf(reply[0u], jss::result), jss::error) == "invalidParams", posted.body);
+        BEAST_EXPECTS(
+            memberOf(memberOf(memberOf(reply[1u], jss::result), jss::account_data), jss::Account) ==
+                env.master.human(),
+            posted.body);
+        BEAST_EXPECTS(
+            memberOf(memberOf(reply[2u], jss::result), jss::status) == jss::success, posted.body);
+    }
+
+    void
+    testBatchEntryCredentials()
+    {
+        testcase("A method:batch entry with no params presents its admin login in the entry");
+
+        using namespace jtx;
+        Env env{*this, withAdminCredentials(envconfig())};
+
+        auto const login = [](std::string_view password) {
+            json::Value object(json::ValueType::Object);
+            object[jss::admin_user] = kConfiguredUser;
+            object[jss::admin_password] = std::string{password};
+            return object;
+        };
+        auto const flat = [&login](std::string_view method, std::string_view password) {
+            auto entry = login(password);
+            entry[jss::method] = std::string{method};
+            return entry;
+        };
+        static constexpr auto kWrongPassword = "not-the-password";
+
+        // The login is beside a `params` member, so it is not read.
+        auto besideParams = flat("ping", kConfiguredPassword);
+        besideParams[jss::params].append(json::ValueType::Object);
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            bool (*expect)(json::Value const&);
+        };
+        std::vector<Case> const cases{
+            {
+                .label = "ping, login in the entry",
+                .entry = flat("ping", kConfiguredPassword),
+                .expect = isAdmin,
+            },
+            {
+                .label = "ping, wrong password in the entry",
+                .entry = flat("ping", kWrongPassword),
+                .expect = hasNoRole,
+            },
+            {
+                .label = "ledger_accept, login in the entry",
+                .entry = flat("ledger_accept", kConfiguredPassword),
+                .expect = accepted,
+            },
+            {
+                .label = "ping, login in params",
+                .entry = makeRequest("ping", login(kConfiguredPassword)),
+                .expect = isAdmin,
+            },
+            {
+                .label = "ping, wrong password in params",
+                .entry = makeRequest("ping", login(kWrongPassword)),
+                .expect = hasNoRole,
+            },
+            {
+                .label = "ping, login beside params",
+                .entry = besideParams,
+                .expect = hasNoRole,
+            },
+        };
+
+        std::vector<json::Value> entries;
+        entries.reserve(cases.size() + 1);
+        for (auto const& row : cases)
+            entries.push_back(row.entry);
+        // The last entry is an admin command with a wrong password.
+        entries.push_back(flat("ledger_accept", kWrongPassword));
+
+        auto const posted = post(env, makeBatch(entries));
+        auto const& reply = expectEntries(*this, posted, entries.size());
+        for (auto i = 0u; i < cases.size(); ++i)
+        {
+            BEAST_EXPECTS(
+                cases[i].expect(reply[i]),
+                std::format("{}: {}", cases[i].label, to_string(reply[i])));
+        }
+        auto const& refused = reply[static_cast<unsigned>(cases.size())];
+        expectLegacyEntryError(
+            *this, refused, -32605, "Forbidden", "ledger_accept, wrong password");
+        BEAST_EXPECT(memberOf(refused, jss::admin_password) == std::string{json::kSecretMask});
+        BEAST_EXPECT(!posted.body.contains(kConfiguredPassword));
+        BEAST_EXPECT(!posted.body.contains(kWrongPassword));
+
+        // A lone request presents its login in `params`, in the two forms. A login at the top
+        // level of a lone request is not read.
+        json::Value byName;
+        byName[jss::method] = "ping";
+        byName[jss::params] = login(kConfiguredPassword);
+        BEAST_EXPECT(isAdmin(post(env, byName).json));
+        BEAST_EXPECT(isAdmin(post(env, makeRequest("ping", login(kConfiguredPassword))).json));
+        BEAST_EXPECT(hasNoRole(post(env, flat("ping", kConfiguredPassword)).json));
+        auto const forbidden = post(env, flat("ledger_accept", kConfiguredPassword));
+        BEAST_EXPECT(forbidden.status == boost::beast::http::status::forbidden);
+    }
+
+    void
+    testBatchEntryIsSignedAtItsVersion()
+    {
+        testcase("A method:batch entry is signed at the API version that it is served at");
+
+        using namespace jtx;
+
+        // A server with no peer has no current ledger. The sign commands report `noCurrent` at
+        // version 1 and `notSynced` at version 2.
+        TempDir const databases;
+        Env env{*this, networkedWithNoPeers(envconfig(), databases)};
+        if (!BEAST_EXPECT(!env.app().config().standalone()))
+            return;
+
+        auto const versionInParams = [](unsigned apiVersion) {
+            json::Value params(json::ValueType::Array);
+            params.append(json::ValueType::Object);
+            params[0u][jss::api_version] = apiVersion;
+            return params;
+        };
+        auto const flat = [&env](std::string_view method) {
+            json::Value entry(json::ValueType::Object);
+            entry[jss::method] = std::string{method};
+            entry[jss::secret] = kPassphrase;
+            entry[jss::tx_json][jss::TransactionType] = "AccountSet";
+            entry[jss::tx_json][jss::Account] = env.master.human();
+            return entry;
+        };
+
+        auto atTopLevel = flat("sign");
+        atTopLevel[jss::api_version] = 2;
+
+        auto inParams = flat("sign");
+        inParams[jss::params] = versionInParams(2);
+
+        // The version in `params` is the version of the entry.
+        auto inBoth = flat("sign");
+        inBoth[jss::api_version] = 1;
+        inBoth[jss::params] = versionInParams(2);
+
+        // Version 1 in `params` is the default, so the version at the top level is read.
+        auto defaultInParams = flat("sign");
+        defaultInParams[jss::api_version] = 2;
+        defaultInParams[jss::params] = versionInParams(1);
+
+        struct Case
+        {
+            std::string_view label;
+            json::Value entry;
+            std::string_view error;
+        };
+        std::vector<Case> const cases{
+            {.label = "no version", .entry = flat("sign"), .error = "noCurrent"},
+            {.label = "version 2 at the top level", .entry = atTopLevel, .error = "notSynced"},
+            {.label = "version 2 in params", .entry = inParams, .error = "notSynced"},
+            {
+                .label = "version 2 in params, version 1 at the top level",
+                .entry = inBoth,
+                .error = "notSynced",
+            },
+            {
+                .label = "version 1 in params, version 2 at the top level",
+                .entry = defaultInParams,
+                .error = "notSynced",
+            },
+        };
+
+        std::vector<json::Value> entries;
+        entries.reserve(cases.size());
+        for (auto const& row : cases)
+            entries.push_back(row.entry);
+
+        auto const posted = post(env, makeBatch(entries));
+        auto const& reply = expectEntries(*this, posted, cases.size());
+        for (auto i = 0u; i < cases.size(); ++i)
+        {
+            BEAST_EXPECTS(
+                memberOf(memberOf(reply[i], jss::result), jss::error) ==
+                    std::string{cases[i].error},
+                std::format("{}: {}", cases[i].label, to_string(reply[i])));
+        }
+        BEAST_EXPECT(!posted.body.contains(kPassphrase));
+    }
+
     void
     testAnUnreadBodyNamesItsReason()
     {
@@ -567,6 +890,10 @@ public:
         testLoneRejections();
         testANulInAStringIsRefused();
         testBatchIdentity();
+        testParamsByName();
+        testABatchEntryIsItsOwnParameterObject();
+        testBatchEntryCredentials();
+        testBatchEntryIsSignedAtItsVersion();
         testAnUnreadBodyNamesItsReason();
         testNonStringCommandNameIsUnknown();
         testStartupCommandWithNoUsableNameIsRefused();
