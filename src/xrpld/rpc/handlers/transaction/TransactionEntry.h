@@ -51,8 +51,9 @@ public:
      *        read or the reason there is none.
      * @return The ledger with the transaction and its metadata, or the
      *         ledger with an error: `fieldNotFoundTransaction` (no
-     *         `tx_hash`), `notYetImplemented` (the open ledger),
-     *         `malformedRequest` (`tx_hash` is not a hash),
+     *         `tx_hash`), `notYetImplemented` (the open ledger; from
+     *         rpc::kApiMinimumSpecVersion it is `invalidParams` with a
+     *         message), `malformedRequest` (`tx_hash` is not a hash),
      *         `transactionNotFound`. The unexpected Status when no ledger
      *         is selected.
      */

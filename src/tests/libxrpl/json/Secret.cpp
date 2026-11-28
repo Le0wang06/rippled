@@ -254,6 +254,12 @@ using WriterCase = std::tuple<
     Named<SecretPolicy>,
     Named<Place>>;
 
+/**
+ * A case of the marking matrix: the origin of the mark and the value that
+ * gets it.
+ */
+using MarkCase = std::tuple<Named<SecretOrigin>, Named<json::Value>>;
+
 struct SecretWriterTest : ::testing::TestWithParam<WriterCase>
 {
 };
@@ -660,6 +666,49 @@ TEST(Secret, container_without_members_is_left_alone)
     json::Value array(json::ValueType::Array);
     json::markSecretMembers(array, SecretOrigin::Request);
     EXPECT_EQ(to_string(array), "[]");
+}
+
+namespace {
+
+struct SecretMarkTest : ::testing::TestWithParam<MarkCase>
+{
+};
+
+}  // namespace
+
+TEST_P(SecretMarkTest, one_value_is_marked_whatever_its_name_and_type)
+{
+    auto const& [namedOrigin, content] = GetParam();
+    auto const origin = namedOrigin.value;
+    auto const& value = content.value;
+
+    json::Value holder(json::ValueType::Object);
+    holder["url"] = value;
+    holder["other"] = value;
+    json::markSecret(holder["url"], origin);
+
+    EXPECT_EQ(holder["url"].secretOrigin(), origin);
+    EXPECT_FALSE(holder["other"].isSecret());
+    EXPECT_FALSE(holder.isSecret());
+    // The mark changes no content.
+    EXPECT_EQ(holder["url"], value);
+    EXPECT_EQ(
+        to_string(holder), std::format(R"({{"other":{},"url":"<masked>"}})", to_string(value)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Secret,
+    SecretMarkTest,
+    ::testing::Combine(::testing::ValuesIn(kOrigins), ::testing::ValuesIn(valueOfEachType())),
+    test::CaseName());
+
+TEST(Secret, origin_none_removes_the_mark)
+{
+    json::Value value{kSensitive};
+    json::markSecret(value, SecretOrigin::Request);
+    json::markSecret(value, SecretOrigin::None);
+    EXPECT_FALSE(value.isSecret());
+    EXPECT_EQ(value.asString(), kSensitive);
 }
 
 TEST(Secret, generated_secret_is_revealed_to_the_client_only)

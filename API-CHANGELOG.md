@@ -74,6 +74,13 @@ Version 3.6.0 is not yet released.
   - A failure of an `account_history_tx_stream` subscription is a notification with the method `account_history_tx_stream` and the error object as `params`.
   - A subscriber that a `url` names gets the `event` call of API versions 1 and 2.
   - API versions 1 and 2 do not change.
+- API version 3 (beta, needs `[beta_rpc_api]`): the server refuses each request field that has a newer name. The reply is `invalidParams` with a message that names the field to use. ([#8785](https://github.com/XRPLF/rippled/pull/8785))
+  - `subscribe`, `unsubscribe`: the stream `rt_transactions` (use `transactions_proposed`), `rt_accounts` (use `accounts_proposed`), and `both_sides` in an entry of `books` (use `both`).
+  - `subscribe`: `state_now` in an entry of `books` (use `snapshot`).
+  - `subscribe` with a `url`: `username` and `password` (use `url_username` and `url_password`), and a login inside the `url`, as in `http://user:password@host/`. A request for a `url` that already has a subscriber changes the login of that subscriber to the `url_username` and `url_password` that it has.
+  - Each command that selects its ledger by `ledger`: use `ledger_index` or `ledger_hash`.
+  - `transaction_entry`: a request for the open ledger gets `invalidParams` with the message `Command 'transaction_entry' needs a closed ledger.`. API versions 1 and 2 answer `notYetImplemented`.
+  - API versions 1 and 2 do not change.
 - The command line client reads its exit status from `error.data.error_code` of a reply at API version 3. ([#8503](https://github.com/XRPLF/rippled/pull/8503))
 
 ### Bugfixes in 3.6.0

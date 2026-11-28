@@ -128,6 +128,8 @@ class Value
 
     friend void
     markSecretMembers(Value& value, SecretOrigin origin);
+    friend void
+    markSecret(Value& value, SecretOrigin origin);
 
 public:
     using Members = std::vector<std::string>;

@@ -195,7 +195,7 @@ class TransactionEntry_test : public beast::unit_test::Suite
 
         auto const request = [](std::string_view ledger, std::string_view hash) {
             json::Value params{json::ValueType::Object};
-            params[jss::ledger] = std::string{ledger};
+            params[jss::ledger_index] = std::string{ledger};
             params[jss::tx_hash] = std::string{hash};
             return params;
         };
@@ -249,6 +249,16 @@ class TransactionEntry_test : public beast::unit_test::Suite
                     BEAST_EXPECTS(result[jss::error] == std::string{token}, label);
                     BEAST_EXPECTS(!result.isMember(jss::error_code), label);
                     BEAST_EXPECTS(result[jss::error_message].isNull(), label);
+                }
+                else if (code == RpcNotYetImplemented)
+                {
+                    // API version 3 refuses a request on the open ledger.
+                    test::checkErrorValue(
+                        *this,
+                        result,
+                        "invalidParams",
+                        RpcInvalidParams,
+                        "Command 'transaction_entry' needs a closed ledger.");
                 }
                 else
                 {

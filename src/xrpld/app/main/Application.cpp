@@ -1478,6 +1478,10 @@ ApplicationImp::setup(boost::program_options::variables_map const& cmdline)
 
         // The log lines below and the handler receive the command with its secrets marked.
         json::markSecretMembers(jvCommand, json::SecretOrigin::Request);
+        // From rpc::kApiMinimumSpecVersion a `url` that holds a login is a secret too.
+        static_assert(
+            !rpc::isSpecVersion(rpc::kApiMaximumSupportedVersion),
+            "Mark a `url` that holds a login in each startup command.");
 
         if (!config_->quiet())
         {

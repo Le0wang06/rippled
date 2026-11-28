@@ -122,6 +122,19 @@ void
 markSecretMembers(Value& value, SecretOrigin origin);
 
 /**
+ * Gives @p origin to one value, whatever the name of its member and
+ * whatever its type.
+ *
+ * Use it for a value that is a secret only by its content, at the place
+ * where markSecretMembers() is called.
+ *
+ * @param value The value to mark. Its content does not change.
+ * @param origin The origin that the value gets.
+ */
+void
+markSecret(Value& value, SecretOrigin origin);
+
+/**
  * Reports whether each member of a value whose name is a secret field has
  * the origin @p origin.
  *

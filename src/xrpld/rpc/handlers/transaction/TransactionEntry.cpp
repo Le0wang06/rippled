@@ -22,13 +22,20 @@
 
 namespace xrpl::rpc {
 
+namespace {
+
+// What a request for an open ledger gets from kApiMinimumSpecVersion.
+constexpr auto kClosedLedgerIsNeeded = "Command 'transaction_entry' needs a closed ledger.";
+
+}  // namespace
+
 TransactionEntryHandler::TransactionEntryHandler(JsonContext& context) : context_(context)
 {
 }
 
 // With no ledger specified, this uses the current ledger, as every other method
-// does. An open ledger is refused with notYetImplemented, so a request with no
-// ledger fails the same way as one that asks for "current".
+// does. An open ledger is refused, so a request with no ledger fails the same
+// way as one that asks for "current".
 std::expected<TransactionEntryHandler::Output, ::rpc::Status>
 TransactionEntryHandler::process(Input const& input) const
 {
@@ -46,7 +53,9 @@ TransactionEntryHandler::process(Input const& input) const
     else if (output.ledger->open())
     {
         // We don't work on ledger current.
-        output.error = ::rpc::Status{RpcNotYetImplemented};
+        output.error = isSpecVersion(context_.get().apiVersion)
+            ? ::rpc::Status{RpcInvalidParams, kClosedLedgerIsNeeded}
+            : ::rpc::Status{RpcNotYetImplemented};
     }
     else if (!input.txHash)
     {

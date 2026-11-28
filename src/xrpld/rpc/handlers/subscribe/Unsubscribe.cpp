@@ -20,6 +20,10 @@ namespace xrpl {
 json::Value
 doUnsubscribe(rpc::JsonContext& context)
 {
+    if (auto const refused =
+            rpc::refusedSubscriptionName(context, rpc::SubscriptionCommand::Unsubscribe))
+        return *refused;
+
     InfoSub::pointer ispSub;
     json::Value jvResult(json::ValueType::Object);
     bool removeUrl{false};
@@ -35,7 +39,8 @@ doUnsubscribe(rpc::JsonContext& context)
         if (context.role != Role::ADMIN)
             return rpcError(RpcNoPermission);
 
-        std::string const strUrl = context.params[jss::url].asString();
+        // A `url` that holds a login can be a secret of the request.
+        std::string const strUrl = context.params[jss::url].asSecretString();
         ispSub = context.netOps.findRpcSub(strUrl);
         if (!ispSub)
             return jvResult;
@@ -221,7 +226,7 @@ doUnsubscribe(rpc::JsonContext& context)
 
     if (removeUrl)
     {
-        context.netOps.tryRemoveRpcSub(context.params[jss::url].asString());
+        context.netOps.tryRemoveRpcSub(context.params[jss::url].asSecretString());
     }
 
     return jvResult;

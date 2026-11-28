@@ -43,6 +43,12 @@ markSecretMembers(Value& value, SecretOrigin origin)
     }
 }
 
+void
+markSecret(Value& value, SecretOrigin origin)
+{
+    value.secretOrigin_ = origin;
+}
+
 bool
 secretMembersHaveOrigin(Value const& value, SecretOrigin origin)
 {

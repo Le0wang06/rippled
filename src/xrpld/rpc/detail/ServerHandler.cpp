@@ -784,6 +784,26 @@ ServerHandler::onRequest(Session& session)
     }
 }
 
+/**
+ * Marks the `url` member of the parameters of a request as a secret of the
+ * request when it holds a login, so that no log line shows the login.
+ *
+ * Call it for a request that is served at rpc::kApiMinimumSpecVersion or
+ * above, before the first log line of the request.
+ *
+ * @param params The parameters. Only an object has members.
+ */
+static void
+markUrlLogin(json::Value& params)
+{
+    if (!params.isObject() || !params.isMember(jss::url))
+        return;
+
+    json::Value& url = params[jss::url];
+    if (url.isString() && urlHoldsLogin(url.asString()))
+        json::markSecret(url, json::SecretOrigin::Request);
+}
+
 void
 ServerHandler::onWSMessage(
     std::shared_ptr<WSSession> session,
@@ -822,6 +842,9 @@ ServerHandler::onWSMessage(
 
     // The secrets of the request are marked before its first log line.
     json::markSecretMembers(jv, json::SecretOrigin::Request);
+    if (jv.isMember(jss::url) &&
+        rpc::isSpecVersion(rpc::getAPIVersionNumber(jv, app_.config().betaRpcApi)))
+        markUrlLogin(jv);
 
     JLOG(journal_.trace()) << "Websocket received '" << jv << "'";
 
@@ -1569,6 +1592,20 @@ struct BodyShape
     {
         return form == BodyForm::ArrayBatch || version.has_value();
     }
+
+    /**
+     * Returns the API version that one request of the body is served at.
+     *
+     * @param index The position of the request in the body.
+     * @return The version that the request names. A request that names none
+     *         is served at the version of the body, or else at
+     *         rpc::kApiVersionIfUnspecified.
+     */
+    [[nodiscard]] unsigned
+    servedAt(unsigned index) const
+    {
+        return named[index].value_or(version.value_or(rpc::kApiVersionIfUnspecified));
+    }
 };
 
 /**
@@ -1588,6 +1625,37 @@ struct RefusedBody
 };
 
 }  // namespace
+
+/**
+ * Calls markUrlLogin() for each request of a body that is served at
+ * rpc::kApiMinimumSpecVersion or above.
+ *
+ * The parameters of a request are the request, its `params`, or the first
+ * element of its `params`, so each of the three is marked.
+ *
+ * @param body The request body.
+ * @param shape What screenBody() gives for @p body.
+ */
+static void
+markUrlLogins(json::Value& body, BodyShape const& shape)
+{
+    json::Value& requests = shape.form == BodyForm::MethodBatch ? body[jss::params] : body;
+    for (unsigned i = 0; i < shape.named.size(); ++i)
+    {
+        if (!rpc::isSpecVersion(shape.servedAt(i)))
+            continue;
+
+        json::Value& request = shape.form == BodyForm::Lone ? body : requests[i];
+        markUrlLogin(request);
+        if (!request.isObject() || !request.isMember(jss::params))
+            continue;
+
+        json::Value& params = request[jss::params];
+        markUrlLogin(params);
+        if (params.isArray() && params.size() > 0)
+            markUrlLogin(params[0u]);
+    }
+}
 
 /**
  * Finds the form of a request body and the API version that each request in
@@ -1785,6 +1853,8 @@ ServerHandler::processRequest(
         writeRejection(jsonOrig, shape.error().rejection, shape.error().spec, output, rpcJ);
         return;
     }
+    // From rpc::kApiMinimumSpecVersion a `url` that holds a login is a secret of its request.
+    markUrlLogins(jsonOrig, *shape);
     bool const batch = shape->form != BodyForm::Lone;
     bool const spec = shape->spec();
     json::Value const& entries =
@@ -1804,10 +1874,7 @@ ServerHandler::processRequest(
     {
         json::Value const& jsonRPC = batch ? entries[i] : jsonOrig;
 
-        // A request that names no version is served at the version of its body, if the body has
-        // one.
-        unsigned const apiVersion =
-            shape->named[i].value_or(shape->version.value_or(rpc::kApiVersionIfUnspecified));
+        unsigned const apiVersion = shape->servedAt(i);
 
         // Charges `payer` and answers a rejected request. A batch entry gets its error object in
         // the reply array, and a lone request gets the HTTP reply. Returns true when the loop
