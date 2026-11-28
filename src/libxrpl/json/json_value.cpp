@@ -1080,7 +1080,7 @@ Value::removeMember(char const* key)
     if (it == value_.mapVal->end())
         return kNull;
 
-    Value old(it->second);
+    Value old(std::move(it->second));
     value_.mapVal->erase(it);
     return old;
 }

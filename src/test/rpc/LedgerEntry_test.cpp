@@ -64,6 +64,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -190,6 +191,70 @@ class LedgerEntry_test : public beast::unit_test::Suite
         std::source_location const location = std::source_location::current())
     {
         test::checkErrorValue(*this, jv, err, code, msg, location);
+    }
+
+    /**
+     * Returns the `error_code` that a `ledger_entry` error has at an API
+     * version.
+     *
+     * @param apiVersion The API version that the request named.
+     * @param token The `error` token of the reply.
+     * @param legacyCode The `error_code` below API version 3.
+     * @return @p legacyCode below API version 3. From version 3 the code that
+     *         owns @p token, which is @p legacyCode for a token that is not
+     *         in the table of this function.
+     */
+    static ErrorCodeI
+    codeAtVersion(unsigned apiVersion, std::string_view token, ErrorCodeI legacyCode)
+    {
+        // Below API version 3 `ledger_entry` reports each of these tokens with RpcInvalidParams.
+        using OwnCode = std::pair<std::string_view, ErrorCodeI>;
+        static constexpr auto kOwnCodes = std::to_array<OwnCode>({
+            {"malformedRequest", RpcMalformedRequest},
+            {"malformedAccount", RpcMalformedAccount},
+            {"malformedAddress", RpcMalformedAddress},
+            {"malformedAuthorized", RpcMalformedAuthorized},
+            {"malformedAuthorizedCredentials", RpcMalformedAuthorizedCredentials},
+            {"malformedBroker", RpcMalformedBroker},
+            {"malformedCurrency", RpcMalformedCurrency},
+            {"malformedDirRoot", RpcMalformedDirRoot},
+            {"malformedDocumentID", RpcMalformedDocumentID},
+            {"malformedMPTokenIssuance", RpcMalformedMPTokenIssuance},
+            {"malformedOwner", RpcMalformedOwner},
+            {"malformedSeq", RpcMalformedSeq},
+            {"malformedSponsee", RpcMalformedSponsee},
+            {"malformedSponsor", RpcMalformedSponsor},
+        });
+
+        if (!rpc::isSpecVersion(apiVersion))
+            return legacyCode;
+        auto const row = std::ranges::find(kOwnCodes, token, &OwnCode::first);
+        return row != kOwnCodes.end() ? row->second : legacyCode;
+    }
+
+    /**
+     * Checks that a reply is an error with a token, a message and the code
+     * that the token has at @p apiVersion.
+     *
+     * @param apiVersion The API version that the request named.
+     * @param jv The payload of the reply.
+     * @param err The `error` token expected.
+     * @param code The `error_code` expected below API version 3. From version
+     *        3 the reply has the code of the token, which codeAtVersion()
+     *        gives.
+     * @param msg The `error_message` expected, or empty for no message.
+     * @param location The caller, which a failed check reports.
+     */
+    void
+    checkErrorValue(
+        unsigned apiVersion,
+        json::Value const& jv,
+        std::string const& err,
+        ErrorCodeI code,
+        std::string const& msg,
+        std::source_location const location = std::source_location::current())
+    {
+        test::checkErrorValue(*this, jv, err, codeAtVersion(apiVersion, err, code), msg, location);
     }
 
     static std::vector<json::Value>
@@ -359,6 +424,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 else
                 {
                     checkErrorValue(
+                        apiVersion,
                         jrr,
                         "invalidParams",
                         RpcInvalidParams,
@@ -371,7 +437,8 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 auto const expectedErrMsg = rpc::expectedFieldMessage(
                     fieldName, typeNameOverride.value_or(getTypeName(typeID)));
-                checkErrorValue(jrr, expectedError, RpcInvalidParams, expectedErrMsg, location);
+                checkErrorValue(
+                    apiVersion, jrr, expectedError, RpcInvalidParams, expectedErrMsg, location);
             };
 
             auto const& badValues = getBadValues(typeID);
@@ -403,6 +470,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 correctRequest[parentFieldName].removeMember(fieldName);
                 json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
+                    apiVersion,
                     jrr,
                     "malformedRequest",
                     RpcInvalidParams,
@@ -412,6 +480,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 correctRequest[parentFieldName][fieldName] = json::ValueType::Null;
                 json::Value const jrr2 = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
+                    apiVersion,
                     jrr2,
                     "malformedRequest",
                     RpcInvalidParams,
@@ -423,6 +492,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
 
                 json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
+                    apiVersion,
                     jrr,
                     expectedError,
                     RpcInvalidParams,
@@ -533,6 +603,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                     jvParams[jss::ledger_hash] = fieldValue;
                     json::Value const jrr = ledgerEntry(env, jvParams, apiVersion);
                     checkErrorValue(
+                        apiVersion,
                         jrr,
                         "invalidParams",
                         RpcInvalidParams,
@@ -578,7 +649,11 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 else
                 {
                     checkErrorValue(
-                        jrr, "invalidParams", RpcInvalidParams, "No ledger_entry params provided.");
+                        apiVersion,
+                        jrr,
+                        "invalidParams",
+                        RpcInvalidParams,
+                        "No ledger_entry params provided.");
                 }
             }
         });

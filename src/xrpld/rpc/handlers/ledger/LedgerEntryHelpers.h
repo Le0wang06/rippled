@@ -27,7 +27,8 @@ namespace xrpl::ledger_entry_helpers {
  * Reports @p field as absent, under the token @p code names.
  *
  * `error_code` is always `invalidParams` (31), also when @p code has another
- * number in the error table.
+ * number in the error table. From API version 3 the reply reports the code of
+ * the token.
  *
  * @param field The field the request did not name.
  * @param code The code whose token names the field.

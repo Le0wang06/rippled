@@ -18,6 +18,7 @@
 #include <xrpl/json/to_string.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/ErrorCodes.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Fees.h>
 
@@ -47,7 +48,8 @@ class RequestScreening_test : public beast::unit_test::Suite
     {
         std::string_view label;
         std::string body;
-        std::string_view reason;  ///< The start of the plain text of the reply.
+        std::string_view reason;  ///< The start of the plain text, or the reason of the error.
+        bool spec = false;        ///< The reply is a JSON-RPC 2.0 error object.
     };
 
     /**
@@ -131,19 +133,34 @@ class RequestScreening_test : public beast::unit_test::Suite
                 .label = "batch at versions 3 and 2",
                 .body = R"({"method":"batch","api_version":3,"params":[{"method":"ping"},)"
                         R"({"method":"ping","api_version":2}]})",
-                .reason = "Batch entries name different versions\r\n",
+                .reason = "Batch entries name different versions",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "batch at version 3 with no array",
+                .body = R"({"method":"batch","api_version":3,"params":7})",
+                .reason = "Malformed batch request",
+                .spec = true,
+            },
+            UnreadBody{
+                .label = "batch at version 3 with no entry",
+                .body = R"({"method":"batch","api_version":3,"params":[]})",
+                .reason = "Request is empty",
+                .spec = true,
             },
             UnreadBody{
                 .label = "batch at version 3 with an api_version in the params of an entry",
                 .body = R"({"method":"batch","api_version":3,"params":[{"method":"ping"},)"
                         R"({"method":"ping","params":{"api_version":3}}]})",
-                .reason = "Batch entry names api_version in params\r\n",
+                .reason = "Batch entry names api_version in params",
+                .spec = true,
             },
             // The entries are counted before one is read.
             UnreadBody{
                 .label = "batch at version 3 with 101 entries",
                 .body = to_string(tooManyAtVersion3),
-                .reason = "Batch has too many entries\r\n",
+                .reason = "Batch has too many entries",
+                .spec = true,
             },
         };
     }
@@ -158,6 +175,11 @@ class RequestScreening_test : public beast::unit_test::Suite
     expectUnread(HttpReply const& reply, UnreadBody const& row)
     {
         BEAST_EXPECTS(reply.status == kBadRequest, std::string{row.label});
+        if (row.spec)
+        {
+            expectSpecError(*this, reply.json, rpc::kJsonRpcInvalidRequest, row.reason, row.label);
+            return;
+        }
         BEAST_EXPECTS(
             reply.body.starts_with(row.reason),
             std::format("{}: expected '{}', got '{}'", row.label, row.reason, reply.body));
