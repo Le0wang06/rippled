@@ -19,6 +19,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace xrpl {
@@ -58,6 +59,68 @@ exceedsSubscriptionCap(
 {
     return additional > cap || current > cap - additional;
 }
+
+/**
+ * Returns @p message as a JSON-RPC 2.0 notification. `method` is the `type`
+ * of the message and `params` has its other members.
+ *
+ * @param message The message to shape. Each publisher sets a string `type`.
+ * @param apiVersion The API version to shape the message for.
+ * @return The notification, or nullopt when @p apiVersion is below 3. A
+ *         message with no string `type` fails an assertion, and gives nullopt
+ *         in a build with no assertions.
+ */
+[[nodiscard]] std::optional<json::Value>
+shapeAsNotification(json::Value const& message, unsigned int apiVersion);
+
+class InfoSub;
+
+/**
+ * Sends @p message to @p subscriber in the shape of @p apiVersion.
+ *
+ * A `path_find` update uses this function, because its version is that of
+ * its `path_find create` request. A subscriber for which
+ * InfoSub::receivesNotificationsAt is false gets the message as it is.
+ *
+ * @param subscriber Where the message goes.
+ * @param apiVersion The version the message is shaped for.
+ * @param message The message. Its members move into the notification.
+ * @param broadcast The value passed to InfoSub::send.
+ */
+void
+sendShapedAt(InfoSub& subscriber, unsigned int apiVersion, json::Value&& message, bool broadcast);
+
+/** @{ */
+/**
+ * Sends the subscription message @p message to @p subscriber, as a broadcast,
+ * in the shape of InfoSub::getApiVersion.
+ *
+ * A publisher that sends one event to many subscribers shapes the event one
+ * time for each API version and does not call this function.
+ *
+ * @param subscriber Where the message goes. Its version is established.
+ * @param message The message. From an rvalue its members move into the
+ *        notification. An lvalue is copied only when a notification is built.
+ */
+void
+sendShaped(InfoSub& subscriber, json::Value&& message);
+void
+sendShaped(InfoSub& subscriber, json::Value const& message);
+/** @} */
+
+/**
+ * Sends the failure @p error of the stream @p stream to @p subscriber.
+ *
+ * A subscriber that receives notifications at version 3 or above gets a
+ * notification with the method @p stream and @p error as `params`. Each
+ * other subscriber gets @p error as it is.
+ *
+ * @param subscriber Where the error goes. Its version is established.
+ * @param error The error of the stream, as rpcError builds it.
+ * @param stream The stream that the error is about.
+ */
+void
+sendStreamError(InfoSub& subscriber, json::Value const& error, json::StaticString const& stream);
 
 class InfoSubRequest : public CountedObject<InfoSubRequest>
 {
@@ -324,6 +387,35 @@ public:
 
     virtual void
     send(json::Value const& jvObj, bool broadcast) = 0;
+
+    /**
+     * Reports whether this subscriber can receive a JSON-RPC 2.0 notification.
+     *
+     * @return True, unless a subclass overrides it.
+     */
+    [[nodiscard]] virtual bool
+    canReceiveNotifications() const noexcept
+    {
+        return true;
+    }
+
+    /**
+     * Reports whether a message for this subscriber at @p apiVersion is a
+     * JSON-RPC 2.0 notification.
+     *
+     * Each sender calls this before it shapes a message. A subscriber for
+     * which the answer is false gets the message as the publisher built it.
+     * The version is tested first, so below version 3 the cost is one compare.
+     *
+     * @param apiVersion The version that the message is sent at.
+     * @return True from version 3, for a subscriber that can receive a
+     *         notification.
+     */
+    [[nodiscard]] bool
+    receivesNotificationsAt(unsigned int apiVersion) const noexcept
+    {
+        return rpc::isSpecVersion(apiVersion) && canReceiveNotifications();
+    }
 
     [[nodiscard]] std::uint64_t
     getSeq() const;

@@ -4,10 +4,13 @@
 #include <xrpl/basics/UnorderedContainers.h>
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/beast/utility/instrumentation.h>
+#include <xrpl/json/json_value.h>
 #include <xrpl/protocol/AccountID.h>
 #include <xrpl/protocol/ApiVersion.h>
 #include <xrpl/protocol/Book.h>
+#include <xrpl/protocol/JsonRpc.h>
 #include <xrpl/protocol/UintTypes.h>
+#include <xrpl/protocol/jss.h>
 #include <xrpl/resource/Consumer.h>
 
 #include <atomic>
@@ -17,6 +20,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace xrpl {
@@ -346,6 +350,109 @@ InfoSub::deleteSubMPTInfo(MPTID const& mptID)
     std::scoped_lock const sl(lock_);
 
     mptSubscriptions_.erase(mptID);
+}
+
+namespace {
+
+/**
+ * Reports whether a message names its event, which each publisher does.
+ *
+ * @param message A message of a subscription.
+ * @return True for an object with a string `type`. Each other message fails
+ *         an assertion.
+ */
+[[nodiscard]] bool
+namesItsEvent(json::Value const& message)
+{
+    // The const operator[] returns null for a member that is absent.
+    bool const named = message.isObject() && message[jss::type].isString();
+    XRPL_ASSERT(named, "xrpl::namesItsEvent : the message has a string type");
+    return named;
+}
+
+/**
+ * Builds a JSON-RPC 2.0 notification.
+ *
+ * @param method The value of `method`.
+ * @param params The value of `params`.
+ * @return The notification, which has no `id`.
+ */
+[[nodiscard]] json::Value
+makeNotification(json::Value method, json::Value params)
+{
+    json::Value notification(json::ValueType::Object);
+    notification[jss::jsonrpc] = rpc::kJsonRpcVersion;
+    notification[jss::method] = std::move(method);
+    notification[jss::params] = std::move(params);
+    return notification;
+}
+
+/**
+ * Moves a message into a notification with the `type` of the message as its
+ * method.
+ *
+ * @param message A message for which namesItsEvent is true.
+ * @return The notification.
+ */
+[[nodiscard]] json::Value
+toNotification(json::Value&& message)
+{
+    auto method = message.removeMember(jss::type);
+    return makeNotification(std::move(method), std::move(message));
+}
+
+}  // namespace
+
+std::optional<json::Value>
+shapeAsNotification(json::Value const& message, unsigned int apiVersion)
+{
+    if (!rpc::isSpecVersion(apiVersion) || !namesItsEvent(message))
+        return std::nullopt;
+
+    return toNotification(json::Value{message});
+}
+
+void
+sendShapedAt(InfoSub& subscriber, unsigned int apiVersion, json::Value&& message, bool broadcast)
+{
+    if (subscriber.receivesNotificationsAt(apiVersion) && namesItsEvent(message))
+    {
+        subscriber.send(toNotification(std::move(message)), broadcast);
+        return;
+    }
+
+    subscriber.send(message, broadcast);
+}
+
+void
+sendShaped(InfoSub& subscriber, json::Value&& message)
+{
+    sendShapedAt(subscriber, subscriber.getApiVersion(), std::move(message), /*broadcast=*/true);
+}
+
+void
+sendShaped(InfoSub& subscriber, json::Value const& message)
+{
+    auto const apiVersion = subscriber.getApiVersion();
+    if (subscriber.receivesNotificationsAt(apiVersion))
+    {
+        sendShapedAt(subscriber, apiVersion, json::Value{message}, /*broadcast=*/true);
+        return;
+    }
+
+    subscriber.send(message, /*broadcast=*/true);
+}
+
+void
+sendStreamError(InfoSub& subscriber, json::Value const& error, json::StaticString const& stream)
+{
+    if (subscriber.receivesNotificationsAt(subscriber.getApiVersion()))
+    {
+        subscriber.send(makeNotification(stream, error), /*broadcast=*/true);
+        return;
+    }
+
+    subscriber.send(error, /*broadcast=*/true);
 }
 
 }  // namespace xrpl
