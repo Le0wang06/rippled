@@ -128,6 +128,9 @@ constexpr std::string_view kMethodIsEmpty = "method is empty";
 constexpr std::string_view kRipplerpcIsNotString = "ripplerpc is not a string";
 constexpr std::string_view kRipplerpcIsNotSupported = "ripplerpc is not a supported version";
 constexpr std::string_view kParamsAreUnparsable = "params unparsable";
+constexpr std::string_view kBatchIsMalformed = "Malformed batch request";
+constexpr std::string_view kBatchHasTooManyEntries = "Batch has too many entries";
+constexpr std::string_view kThresholdIsExceeded = "threshold exceeded";
 /** @} */
 
 /**
@@ -139,6 +142,7 @@ struct Rejection
     std::string_view reason;    ///< The reason that the client receives.
     int status = 400;           ///< The HTTP status of the reply to a lone request.
     bool underRequest = false;  ///< The reply to a batch entry has the entry under `request`.
+    bool charged = true;        ///< The sender pays the fee of a malformed request.
 };
 
 }  // namespace
@@ -435,6 +439,17 @@ ServerHandler::onWSMessage(
     auto const size = boost::asio::buffer_size(buffers);
     if (size > rpc::tuning::kMaxRequestSize || !json::Reader{}.parse(jv, buffers) || !jv.isObject())
     {
+        // The frame does not reach processSession, so it is charged here: the fee of a malformed
+        // request, and at the drop threshold also the drop fee of disconnect(). The connection
+        // is then closed with no reply.
+        auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
+        is->getConsumer().charge(resource::kFeeMalformedRpc);
+        if (is->getConsumer().disconnect(journal_))
+        {
+            session->close({boost::beast::websocket::policy_error, kThresholdIsExceeded});
+            return;
+        }
+
         // The reply has only the size of the frame, clamped to json::UInt.
         json::Value jvResult(json::ValueType::Object);
         jvResult[jss::type] = jss::error;
@@ -520,7 +535,7 @@ ServerHandler::processSession(
     auto const is = std::static_pointer_cast<WSInfoSub>(session->appDefined);
     if (is->getConsumer().disconnect(journal_))
     {
-        session->close({boost::beast::websocket::policy_error, "threshold exceeded"});
+        session->close({boost::beast::websocket::policy_error, kThresholdIsExceeded});
         // FIX: This rpcError is not delivered since the session
         // was just closed.
         return rpcError(RpcSlowDown);
@@ -978,6 +993,61 @@ parseBody(std::string const& request)
     return body;
 }
 
+namespace {
+
+/**
+ * The form of a request body.
+ */
+enum class BodyForm {
+    Lone,         ///< One request, an object.
+    MethodBatch,  ///< A `method: "batch"` object, with its entries in `params`.
+};
+
+/**
+ * The form of a request body.
+ */
+struct BodyShape
+{
+    BodyForm form = BodyForm::Lone;  ///< The form of the body.
+};
+
+/**
+ * The refusal of a whole request body.
+ */
+struct RefusedBody
+{
+    std::string_view reason;  ///< The reason that the client receives.
+};
+
+}  // namespace
+
+/**
+ * Finds the form of a request body.
+ *
+ * @param body The parsed body, an object.
+ * @return The form, or the refusal of a `method: "batch"` body whose `params`
+ *         is not an array, has no entry or has more than
+ *         rpc::tuning::kMaxBatchEntries entries.
+ */
+[[nodiscard]] static std::expected<BodyShape, RefusedBody>
+screenBody(json::Value const& body)
+{
+    if (!body.isMember(jss::method) || body[jss::method] != "batch")
+        return BodyShape{};
+
+    auto const& entries = body[jss::params];
+    if (!entries.isArray())
+        return std::unexpected(RefusedBody{.reason = kBatchIsMalformed});
+
+    // The count is checked before an entry is read.
+    if (entries.size() == 0)
+        return std::unexpected(RefusedBody{.reason = kRequestIsEmpty});
+    if (entries.size() > rpc::tuning::kMaxBatchEntries)
+        return std::unexpected(RefusedBody{.reason = kBatchHasTooManyEntries});
+
+    return BodyShape{.form = BodyForm::MethodBatch};
+}
+
 void
 ServerHandler::processRequest(
     Port const& port,
@@ -990,9 +1060,22 @@ ServerHandler::processRequest(
 {
     auto const rpcJ = app_.getJournal("RPC");
 
+    // Returns the resource entry that pays for a request that is rejected before its role is
+    // read, from the login in `presented`. The required role is GUEST, because no method is read.
+    auto const payerWithoutRole = [&](json::Value const& presented =
+                                          json::Value{json::ValueType::Object}) {
+        return requestInboundEndpoint(
+            resourceManager_,
+            remoteIPAddress,
+            requestRole(Role::GUEST, port, presented, remoteIPAddress, user),
+            user,
+            forwardedFor);
+    };
+
     auto parsed = parseBody(request);
     if (!parsed)
     {
+        payerWithoutRole().charge(resource::kFeeMalformedRpc);
         // The client receives the parser's message. The log line holds only the fixed text.
         logHttpReply(rpcJ, 400, parsed.error().reason);
         writeHttpReply(400, parsed.error().text, output);
@@ -1003,31 +1086,36 @@ ServerHandler::processRequest(
     // The secrets of the request are marked before its first log line.
     json::markSecretMembers(jsonOrig, json::SecretOrigin::Request);
 
-    bool batch = false;
-    unsigned size = 1;
-    if (jsonOrig.isMember(jss::method) && jsonOrig[jss::method] == "batch")
+    auto const shape = screenBody(jsonOrig);
+    if (!shape)
     {
-        batch = true;
-        if (!jsonOrig.isMember(jss::params) || !jsonOrig[jss::params].isArray())
-        {
-            httpTextReply(400, "Malformed batch request", output, rpcJ);
-            return;
-        }
-        size = jsonOrig[jss::params].size();
+        payerWithoutRole().charge(resource::kFeeMalformedRpc);
+        httpTextReply(400, shape.error().reason, output, rpcJ);
+        return;
     }
+    bool const batch = shape->form != BodyForm::Lone;
     auto const form = batch ? RequestForm::LegacyEntry : RequestForm::Lone;
+    unsigned const size = batch ? jsonOrig[jss::params].size() : 1;
 
     json::Value reply(batch ? json::ValueType::Array : json::ValueType::Object);
     // A batch has the HTTP status 200. Only a lone request selects the status.
     int httpStatus = 200;
+    // The first drop verdict holds for each later request of the body that has a limit, so one
+    // body gets one warn line and one drop fee. Behind a secure gateway the requests of a body
+    // can have the resource entry of the gateway or that of the forwarded address: a drop of
+    // one entry refuses the requests of the two.
+    bool dropped = false;
     auto const start(std::chrono::high_resolution_clock::now());
     for (unsigned i = 0; i < size; ++i)
     {
         json::Value const& jsonRPC = batch ? jsonOrig[jss::params][i] : jsonOrig;
 
-        // Answers a rejected request. A batch entry gets its error object in the reply array,
-        // and a lone request gets the HTTP reply. Returns true when the loop continues.
-        auto const reject = [&](Rejection const& rejection) {
+        // Charges `payer` and answers a rejected request. A batch entry gets its error object in
+        // the reply array, and a lone request gets the HTTP reply. Returns true when the loop
+        // continues.
+        auto const reject = [&](Rejection const& rejection, resource::Consumer& payer) {
+            if (rejection.charged)
+                payer.charge(resource::kFeeMalformedRpc);
             if (batch)
             {
                 reply.append(rejectedEntry(jsonRPC, rejection));
@@ -1041,6 +1129,8 @@ ServerHandler::processRequest(
         // the loop. The entry has no members, so its copy goes under `request`.
         if (!jsonRPC.isObject())
         {
+            // The entry has no login.
+            payerWithoutRole().charge(resource::kFeeMalformedRpc);
             reply.append(rejectedEntry(
                 jsonRPC,
                 {
@@ -1063,11 +1153,14 @@ ServerHandler::processRequest(
 
         if (apiVersion == rpc::kApiInvalidVersion)
         {
-            if (!reject({
-                    .code = rpc::kJsonRpcWrongVersion,
-                    .reason = jss::invalid_API_version.cStr(),
-                    .underRequest = true,
-                }))
+            auto payer = payerWithoutRole(presented);
+            if (!reject(
+                    {
+                        .code = rpc::kJsonRpcWrongVersion,
+                        .reason = jss::invalid_API_version.cStr(),
+                        .underRequest = true,
+                    },
+                    payer))
             {
                 return;
             }
@@ -1088,14 +1181,19 @@ ServerHandler::processRequest(
         auto usage =
             requestInboundEndpoint(resourceManager_, remoteIPAddress, role, user, forwardedFor);
 
-        // disconnect() charges the drop fee, so there is no other charge.
-        if (!isUnlimited(role) && usage.disconnect(journal_))
+        // disconnect() charges the drop fee, so the rejection has no other charge.
+        if (!isUnlimited(role) && !dropped)
+            dropped = usage.disconnect(journal_);
+        if (!isUnlimited(role) && dropped)
         {
-            if (!reject({
-                    .code = rpc::kJsonRpcServerOverloaded,
-                    .reason = kServerIsOverloaded,
-                    .status = 503,
-                }))
+            if (!reject(
+                    {
+                        .code = rpc::kJsonRpcServerOverloaded,
+                        .reason = kServerIsOverloaded,
+                        .status = 503,
+                        .charged = false,
+                    },
+                    usage))
             {
                 return;
             }
@@ -1104,12 +1202,13 @@ ServerHandler::processRequest(
 
         if (role == Role::FORBID)
         {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!reject({
-                    .code = rpc::kJsonRpcForbidden,
-                    .reason = kRequestIsForbidden,
-                    .status = 403,
-                }))
+            if (!reject(
+                    {
+                        .code = rpc::kJsonRpcForbidden,
+                        .reason = kRequestIsForbidden,
+                        .status = 403,
+                    },
+                    usage))
             {
                 return;
             }
@@ -1118,8 +1217,7 @@ ServerHandler::processRequest(
 
         if (auto const checked = checkMethod(method); !checked)
         {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!reject(checked.error()))
+            if (!reject(checked.error(), usage))
                 return;
             continue;
         }
@@ -1127,8 +1225,7 @@ ServerHandler::processRequest(
         auto dispatched = dispatchParams(jsonRPC, form);
         if (!dispatched)
         {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!reject(dispatched.error()))
+            if (!reject(dispatched.error(), usage))
                 return;
             continue;
         }
@@ -1137,8 +1234,7 @@ ServerHandler::processRequest(
         auto const envelope = selectEnvelope(params);
         if (!envelope)
         {
-            usage.charge(resource::kFeeMalformedRpc);
-            if (!reject(envelope.error()))
+            if (!reject(envelope.error(), usage))
                 return;
             continue;
         }
