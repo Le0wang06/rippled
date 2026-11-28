@@ -27,6 +27,7 @@ inline constexpr std::string_view kJsonRpcVersion{"2.0"};
  */
 /** @{ */
 inline constexpr json::Int kJsonRpcMethodNotFound{-32601};
+inline constexpr json::Int kJsonRpcInvalidParams{-32602};
 inline constexpr json::Int kJsonRpcServerOverloaded{-32604};
 inline constexpr json::Int kJsonRpcForbidden{-32605};
 inline constexpr json::Int kJsonRpcWrongVersion{-32606};
