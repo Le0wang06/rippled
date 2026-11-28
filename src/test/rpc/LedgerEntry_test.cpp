@@ -153,6 +153,26 @@ getTypeName(FieldType typeID)
 class LedgerEntry_test : public beast::unit_test::Suite
 {
     /**
+     * Calls `ledger_entry` and returns the payload of the reply.
+     *
+     * @param env The environment to call.
+     * @param params The request parameters.
+     * @param apiVersion The API version to name, or none for the default of
+     *        the client.
+     * @return The payload, as rpcPayload() gives it.
+     */
+    static json::Value
+    ledgerEntry(
+        jtx::Env& env,
+        json::Value const& params,
+        std::optional<unsigned> apiVersion = std::nullopt)
+    {
+        if (apiVersion)
+            return rpcPayload(env.rpc(*apiVersion, "json", "ledger_entry", to_string(params)));
+        return rpcPayload(env.rpc("json", "ledger_entry", to_string(params)));
+    }
+
+    /**
      * Checks that a reply is an error with a token, a code and a message.
      *
      * @param jv The result object of the reply.
@@ -326,8 +346,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             if (required)
             {
                 correctRequest.removeMember(fieldName);
-                json::Value const jrr = env.rpc(
-                    apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
+                json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 if (apiVersion < 2u)
                 {
                     BEAST_EXPECTS(jrr[jss::status] == "error", std::to_string(location.line()));
@@ -349,8 +368,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             }
             auto const tryField = [&](json::Value fieldValue) -> void {
                 correctRequest[fieldName] = fieldValue;
-                json::Value const jrr = env.rpc(
-                    apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
+                json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 auto const expectedErrMsg = rpc::expectedFieldMessage(
                     fieldName, typeNameOverride.value_or(getTypeName(typeID)));
                 checkErrorValue(jrr, expectedError, RpcInvalidParams, expectedErrMsg, location);
@@ -383,8 +401,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             if (required)
             {
                 correctRequest[parentFieldName].removeMember(fieldName);
-                json::Value const jrr = env.rpc(
-                    apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
+                json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
                     jrr,
                     "malformedRequest",
@@ -393,8 +410,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                     location);
 
                 correctRequest[parentFieldName][fieldName] = json::ValueType::Null;
-                json::Value const jrr2 = env.rpc(
-                    apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
+                json::Value const jrr2 = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
                     jrr2,
                     "malformedRequest",
@@ -405,8 +421,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             auto const tryField = [&](json::Value fieldValue) -> void {
                 correctRequest[parentFieldName][fieldName] = fieldValue;
 
-                json::Value const jrr = env.rpc(
-                    apiVersion, "json", "ledger_entry", to_string(correctRequest))[jss::result];
+                json::Value const jrr = ledgerEntry(env, correctRequest, apiVersion);
                 checkErrorValue(
                     jrr,
                     expectedError,
@@ -504,7 +519,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::ledger_hash] =
                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                 "AA";
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "lgrNotFound", RpcLgrNotFound, "ledgerNotFound");
         }
         {
@@ -516,8 +531,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             forAllApiVersions([&, this](unsigned apiVersion) {
                 auto const tryField = [&](json::Value fieldValue) -> void {
                     jvParams[jss::ledger_hash] = fieldValue;
-                    json::Value const jrr = env.rpc(
-                        apiVersion, "json", "ledger_entry", to_string(jvParams))[jss::result];
+                    json::Value const jrr = ledgerEntry(env, jvParams, apiVersion);
                     checkErrorValue(
                         jrr,
                         "invalidParams",
@@ -540,7 +554,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::index] =
                 "00000000000000000000000000000000000000000000000000000000000000"
                 "00";
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
 
@@ -552,8 +566,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
                     "AAAAAAAAAA";
                 jvParams[jss::api_version] = apiVersion;
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
 
                 if (apiVersion < 2u)
                 {
@@ -588,7 +601,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         std::string const ledgerHash{to_string(env.closed()->header().hash)};
         {
             // Exercise ledger_closed along the way.
-            json::Value const jrr = env.rpc("ledger_closed")[jss::result];
+            json::Value const jrr = rpcPayload(env.rpc("ledger_closed"));
             BEAST_EXPECT(jrr[jss::ledger_hash] == ledgerHash);
             BEAST_EXPECT(jrr[jss::ledger_index] == 3);
         }
@@ -599,8 +612,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::account_root] = alice.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr.isMember(jss::node));
             BEAST_EXPECT(jrr[jss::node][jss::Account] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName] == "10000000000");
@@ -618,8 +630,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::account_root] = alice.human();
             jvParams[jss::binary] = 1;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr.isMember(jss::node_binary));
             BEAST_EXPECT(jrr[jss::node_binary] == kAliceAcctRootBinary);
         }
@@ -627,8 +638,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             // Request alice's account root using the index.
             json::Value jvParams;
             jvParams[jss::index] = accountRootIndex;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(!jrr.isMember(jss::node_binary));
             BEAST_EXPECT(jrr.isMember(jss::node));
             BEAST_EXPECT(jrr[jss::node][jss::Account] == alice.human());
@@ -639,8 +649,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::index] = accountRootIndex;
             jvParams[jss::binary] = 0;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr.isMember(jss::node));
             BEAST_EXPECT(jrr[jss::node][jss::Account] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName] == "10000000000");
@@ -650,8 +659,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::account] = alice.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr.isMember(jss::node));
             BEAST_EXPECT(jrr[jss::node][jss::Account] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName] == "10000000000");
@@ -668,8 +676,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::account_root] = Account("bob").human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
     }
@@ -742,8 +749,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
 
             json::Value jvParams;
             jvParams[jss::amendments] = to_string(keylet.key);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Amendments);
         }
 
@@ -842,8 +848,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::check] = to_string(checkId.key);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Check);
             BEAST_EXPECT(jrr[jss::node][sfSendMax.jsonName] == "100000000");
         }
@@ -854,8 +859,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::check][jss::account] = env.master.human();
             jvParams[jss::check][jss::seq] = checkSeq;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Check);
             BEAST_EXPECT(jrr[jss::node][sfSendMax.jsonName] == "100000000");
             BEAST_EXPECT(jrr[jss::index] == to_string(checkId.key));
@@ -867,8 +871,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::check][jss::account] = env.master.human();
             jvParams[jss::check][jss::seq] = checkSeq + 1000;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -878,15 +881,13 @@ class LedgerEntry_test : public beast::unit_test::Suite
             {
                 json::Value jvParams;
                 jvParams[jss::account_root] = alice.human();
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 accountRootIndex = jrr[jss::index].asString();
             }
             json::Value jvParams;
             jvParams[jss::check] = accountRootIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(
                 jrr, "unexpectedLedgerType", RpcUnexpectedLedgerType, "Unexpected ledger type.");
         }
@@ -985,8 +986,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::delegate][jss::account] = alice.human();
             jvParams[jss::delegate][jss::authorize] = bob.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Delegate);
             BEAST_EXPECT(jrr[jss::node][sfAccount.jsonName] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfAuthorize.jsonName] == bob.human());
@@ -997,8 +997,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::delegate] = delegateIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Delegate);
             BEAST_EXPECT(jrr[jss::node][sfAccount.jsonName] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfAuthorize.jsonName] == bob.human());
@@ -1041,8 +1040,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::deposit_preauth][jss::owner] = alice.human();
             jvParams[jss::deposit_preauth][jss::authorized] = becky.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
 
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::DepositPreauth);
             BEAST_EXPECT(jrr[jss::node][sfAccount.jsonName] == alice.human());
@@ -1054,8 +1052,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::deposit_preauth] = depositPreauthIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
 
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::DepositPreauth);
             BEAST_EXPECT(jrr[jss::node][sfAccount.jsonName] == alice.human());
@@ -1137,8 +1134,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 arr.append(jo);
                 jvParams[jss::deposit_preauth][jss::authorized_credentials] = arr;
 
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 auto const expectedErrMsg = fieldValue.isNull()
                     ? rpc::missingFieldMessage(jss::issuer.cStr())
                     : rpc::expectedFieldMessage(jss::issuer, "AccountID");
@@ -1190,8 +1186,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 arr.append(jo);
                 jvParams[jss::deposit_preauth][jss::authorized_credentials] = arr;
 
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 auto const expectedErrMsg = fieldValue.isNull()
                     ? rpc::missingFieldMessage(jss::credential_type.cStr())
                     : rpc::expectedFieldMessage(jss::credential_type, "hex string");
@@ -1362,7 +1357,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         std::string const ledgerHash{to_string(env.closed()->header().hash)};
         {
             // Exercise ledger_closed along the way.
-            json::Value const jrr = env.rpc("ledger_closed")[jss::result];
+            json::Value const jrr = rpcPayload(env.rpc("ledger_closed"));
             BEAST_EXPECT(jrr[jss::ledger_hash] == ledgerHash);
             BEAST_EXPECT(jrr[jss::ledger_index] == 5);
         }
@@ -1374,8 +1369,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::directory] = dirRootIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfIndexes.jsonName].size() == 32);
         }
         {
@@ -1383,8 +1377,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::directory] = json::ValueType::Object;
             jvParams[jss::directory][jss::dir_root] = dirRootIndex;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::index] == dirRootIndex);
         }
         {
@@ -1393,8 +1386,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::directory] = json::ValueType::Object;
             jvParams[jss::directory][jss::owner] = alice.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::index] == dirRootIndex);
         }
         {
@@ -1403,8 +1395,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::directory] = json::ValueType::Object;
             jvParams[jss::directory][jss::dir_root] = dirRootIndex;
             jvParams[jss::directory][jss::sub_index] = 1;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::index] != dirRootIndex);
             BEAST_EXPECT(jrr[jss::node][sfIndexes.jsonName].size() == 2);
         }
@@ -1415,8 +1406,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::directory][jss::owner] = alice.human();
             jvParams[jss::directory][jss::sub_index] = 1;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::index] != dirRootIndex);
             BEAST_EXPECT(jrr[jss::node][sfIndexes.jsonName].size() == 2);
         }
@@ -1464,8 +1454,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::directory][jss::owner] = alice.human();
             jvParams[jss::directory][jss::dir_root] = dirRootIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(
                 jrr,
                 "malformedRequest",
@@ -1478,8 +1467,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::directory] = json::ValueType::Object;
             jvParams[jss::directory][jss::sub_index] = 1;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(
                 jrr,
                 "malformedRequest",
@@ -1524,8 +1512,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::escrow] = json::ValueType::Object;
             jvParams[jss::escrow][jss::owner] = alice.human();
             jvParams[jss::escrow][jss::seq] = env.seq(alice) - 1;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][jss::Amount] == XRP(333).value().getText());
             escrowIndex = jrr[jss::index].asString();
         }
@@ -1534,8 +1521,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::escrow] = escrowIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][jss::Amount] == XRP(333).value().getText());
         }
         {
@@ -1562,8 +1548,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             Keylet const keylet = keylet::feeSettings();
             json::Value jvParams;
             jvParams[jss::fee] = to_string(keylet.key);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::FeeSettings);
         }
 
@@ -1584,8 +1569,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             Keylet const keylet = keylet::skip();
             json::Value jvParams;
             jvParams[jss::hashes] = to_string(keylet.key);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::LedgerHashes);
         }
 
@@ -1618,8 +1602,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         {
             json::Value jvParams;
             jvParams[jss::nft_offer] = to_string(offerID);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::NFTokenOffer);
             BEAST_EXPECT(jrr[jss::node][sfOwner.jsonName] == issuer.human());
             BEAST_EXPECT(jrr[jss::node][sfNFTokenID.jsonName] == to_string(nftokenID0));
@@ -1631,8 +1614,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::nft_offer] = json::ValueType::Object;
             jvParams[jss::nft_offer][jss::owner] = issuer.human();
             jvParams[jss::nft_offer][jss::seq] = offerSeq;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::NFTokenOffer);
             BEAST_EXPECT(jrr[jss::node][sfOwner.jsonName] == issuer.human());
             BEAST_EXPECT(jrr[jss::node][sfNFTokenID.jsonName] == to_string(nftokenID0));
@@ -1645,8 +1627,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::nft_offer] = json::ValueType::Object;
             jvParams[jss::nft_offer][jss::owner] = issuer.human();
             jvParams[jss::nft_offer][jss::seq] = offerSeq + 1000;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
 
@@ -1680,8 +1661,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         {
             json::Value jvParams;
             jvParams[jss::nft_page] = to_string(nftpage.key);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::NFTokenPage);
         }
 
@@ -1733,8 +1713,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
 
             json::Value jvParams;
             jvParams[jss::nunl] = to_string(keylet.key);
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::NegativeUNL);
         }
 
@@ -1767,8 +1746,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::offer][jss::account] = alice.human();
             jvParams[jss::offer][jss::seq] = env.seq(alice) - 1;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][jss::TakerGets] == "322000000");
             offerIndex = jrr[jss::index].asString();
         }
@@ -1776,8 +1754,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             // Request the offer using its index.
             json::Value jvParams;
             jvParams[jss::offer] = offerIndex;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][jss::TakerGets] == "322000000");
         }
 
@@ -1834,8 +1811,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::payment_channel] = to_string(payChanIndex);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfAmount.jsonName] == "57000000");
             BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName] == "0");
             BEAST_EXPECT(jrr[jss::node][sfSettleDelay.jsonName] == 18);
@@ -1848,8 +1824,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::payment_channel][jss::destination] = env.master.human();
             jvParams[jss::payment_channel][jss::seq] = payChanSeq;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfAmount.jsonName] == "57000000");
             BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName] == "0");
             BEAST_EXPECT(jrr[jss::node][sfSettleDelay.jsonName] == 18);
@@ -1863,8 +1838,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::payment_channel][jss::destination] = env.master.human();
             jvParams[jss::payment_channel][jss::seq] = payChanSeq + 1000;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -1872,8 +1846,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::payment_channel] = ledgerHash;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
 
@@ -1921,8 +1894,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 jvParams[fieldName][jss::accounts][1u] = gw.human();
                 jvParams[fieldName][jss::currency] = "USD";
                 jvParams[jss::ledger_hash] = ledgerHash;
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 BEAST_EXPECT(jrr[jss::node][sfBalance.jsonName][jss::value] == "-97");
                 BEAST_EXPECT(jrr[jss::node][sfHighLimit.jsonName][jss::value] == "999");
             }
@@ -1944,8 +1916,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 jvParams[fieldName][jss::accounts][0u] = alice.human();
                 jvParams[fieldName][jss::currency] = "USD";
                 jvParams[jss::ledger_hash] = ledgerHash;
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 checkErrorValue(
                     jrr,
                     "malformedRequest",
@@ -1963,8 +1934,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 jvParams[fieldName][jss::accounts][2u] = alice.human();
                 jvParams[fieldName][jss::currency] = "USD";
                 jvParams[jss::ledger_hash] = ledgerHash;
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 checkErrorValue(
                     jrr,
                     "malformedRequest",
@@ -1984,8 +1954,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                         jvParams[fieldName][jss::accounts][1u] = gw.human();
                         jvParams[fieldName][jss::currency] = "USD";
 
-                        json::Value const jrr =
-                            env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                        json::Value const jrr = ledgerEntry(env, jvParams);
                         checkErrorValue(
                             jrr,
                             "malformedAddress",
@@ -2000,8 +1969,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                         jvParams[fieldName][jss::accounts][1u] = badAccount;
                         jvParams[fieldName][jss::currency] = "USD";
 
-                        json::Value const jrr =
-                            env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                        json::Value const jrr = ledgerEntry(env, jvParams);
                         checkErrorValue(
                             jrr,
                             "malformedAddress",
@@ -2026,8 +1994,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 jvParams[fieldName][jss::accounts][1u] = alice.human();
                 jvParams[fieldName][jss::currency] = "USD";
                 jvParams[jss::ledger_hash] = ledgerHash;
-                json::Value const jrr =
-                    env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+                json::Value const jrr = ledgerEntry(env, jvParams);
                 checkErrorValue(
                     jrr, "malformedRequest", RpcInvalidParams, "Cannot have a trustline to self.");
             }
@@ -2058,8 +2025,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::signer_list] = to_string(signerListIndex);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::SignerList);
             BEAST_EXPECT(jrr[jss::node][sfSignerQuorum.jsonName] == 1);
         }
@@ -2069,8 +2035,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::signer_list] = json::ValueType::Object;
             jvParams[jss::signer_list][jss::account] = alice.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::SignerList);
             BEAST_EXPECT(jrr[jss::node][sfSignerQuorum.jsonName] == 1);
             BEAST_EXPECT(jrr[jss::index] == to_string(signerListIndex));
@@ -2081,8 +2046,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::signer_list] = json::ValueType::Object;
             jvParams[jss::signer_list][jss::account] = env.master.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2090,8 +2054,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::signer_list] = ledgerHash;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
 
@@ -2129,7 +2092,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::sponsorship][jss::sponsor] = alice.human();
             jvParams[jss::sponsorship][jss::sponsee] = bob.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Sponsorship);
             BEAST_EXPECT(jrr[jss::node][sfOwner.jsonName] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfSponsee.jsonName] == bob.human());
@@ -2140,8 +2103,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::sponsorship] = sponsorshipIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Sponsorship);
             BEAST_EXPECT(jrr[jss::node][sfOwner.jsonName] == alice.human());
             BEAST_EXPECT(jrr[jss::node][sfSponsee.jsonName] == bob.human());
@@ -2181,8 +2143,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::ticket] = to_string(keylet::ticket(env.master, tkt1).key);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2191,8 +2152,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             tkt1.advanceBy(1);
             jvParams[jss::ticket] = to_string(keylet::ticket(env.master, tkt1).key);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Ticket);
             BEAST_EXPECT(jrr[jss::node][sfTicketSequence.jsonName] == tkt1.value());
         }
@@ -2204,8 +2164,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::ticket][jss::account] = env.master.human();
             jvParams[jss::ticket][jss::ticket_seq] = tkt1.value();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(
                 jrr[jss::node][jss::index] == to_string(keylet::ticket(env.master, tkt1).key));
         }
@@ -2217,8 +2176,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::ticket][jss::account] = env.master.human();
             jvParams[jss::ticket][jss::ticket_seq] = tkt1.value();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2226,8 +2184,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::ticket] = to_string(keylet::account(env.master).key);
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(
                 jrr, "unexpectedLedgerType", RpcUnexpectedLedgerType, "Unexpected ledger type.");
         }
@@ -2277,7 +2234,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::transaction_proposal][jss::account] = target.human();
             jvParams[jss::transaction_proposal][jss::ticket_seq] = ticketSeq;
             jvParams[jss::ledger_hash] = ledgerHash;
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::TransactionProposal);
             BEAST_EXPECT(proposalIndex == jrr[jss::node][jss::index].asString());
         }
@@ -2286,7 +2243,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::transaction_proposal] = proposalIndex;
             jvParams[jss::ledger_hash] = ledgerHash;
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::TransactionProposal);
             BEAST_EXPECT(proposalIndex == jrr[jss::node][jss::index].asString());
         }
@@ -2296,7 +2253,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::transaction_proposal][jss::account] = target.human();
             jvParams[jss::transaction_proposal][jss::ticket_seq] = ticketSeq + 1;
             jvParams[jss::ledger_hash] = ledgerHash;
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2304,7 +2261,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::transaction_proposal] = to_string(keylet::account(target).key);
             jvParams[jss::ledger_hash] = ledgerHash;
-            auto const jrr = env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            auto const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(
                 jrr, "unexpectedLedgerType", RpcUnexpectedLedgerType, "Unexpected ledger type.");
         }
@@ -2358,8 +2315,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::did] = alice.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfDIDDocument.jsonName] == strHex(std::string{"data"}));
             BEAST_EXPECT(jrr[jss::node][sfURI.jsonName] == strHex(std::string{"uri"}));
         }
@@ -2368,8 +2324,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::did] = env.master.human();
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2480,8 +2435,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::mpt_issuance] = strHex(mptAlice.issuanceID());
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(jrr[jss::node][sfMPTokenMetadata.jsonName] == strHex(std::string{"123"}));
             BEAST_EXPECT(jrr[jss::node][jss::mpt_issuance_id] == strHex(mptAlice.issuanceID()));
         }
@@ -2490,8 +2444,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             json::Value jvParams;
             jvParams[jss::mpt_issuance] = badMptID;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2501,8 +2454,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::mptoken][jss::account] = bob.human();
             jvParams[jss::mptoken][jss::mpt_issuance_id] = strHex(mptAlice.issuanceID());
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             BEAST_EXPECT(
                 jrr[jss::node][sfMPTokenIssuanceID.jsonName] == strHex(mptAlice.issuanceID()));
         }
@@ -2513,8 +2465,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
             jvParams[jss::mptoken][jss::account] = bob.human();
             jvParams[jss::mptoken][jss::mpt_issuance_id] = badMptID;
             jvParams[jss::ledger_hash] = ledgerHash;
-            json::Value const jrr =
-                env.rpc("json", "ledger_entry", to_string(jvParams))[jss::result];
+            json::Value const jrr = ledgerEntry(env, jvParams);
             checkErrorValue(jrr, "entryNotFound", RpcEntryNotFound, "Entry not found.");
         }
         {
@@ -2633,24 +2584,22 @@ class LedgerEntry_test : public beast::unit_test::Suite
                                std::optional<std::string> const& expectedError = {},
                                ErrorCodeI expectedCode = RpcEntryNotFound,
                                std::string const& expectedMessage = "Entry not found.") {
+            auto const payload = rpcPayload(jv);
             if (good)
             {
                 BEAST_EXPECTS(
-                    jv.isObject() && jv.isMember(jss::result) &&
-                        !jv[jss::result].isMember(jss::error) &&
-                        jv[jss::result].isMember(jss::node) &&
-                        jv[jss::result][jss::node].isMember(sfLedgerEntryType.jsonName) &&
-                        jv[jss::result][jss::node][sfLedgerEntryType.jsonName] == expectedType,
+                    jv.isObject() && !payload.isMember(jss::error) && payload.isMember(jss::node) &&
+                        payload[jss::node].isMember(sfLedgerEntryType.jsonName) &&
+                        payload[jss::node][sfLedgerEntryType.jsonName] == expectedType,
                     to_string(jv));
             }
             else
             {
                 BEAST_EXPECTS(
-                    jv.isObject() && jv.isMember(jss::result) &&
-                        !jv[jss::result].isMember(jss::node) &&
-                        jv[jss::result][jss::error] == expectedError.value_or("entryNotFound") &&
-                        jv[jss::result][jss::error_code] == expectedCode &&
-                        jv[jss::result][jss::error_message] == expectedMessage,
+                    jv.isObject() && payload.isMember(jss::error) && !payload.isMember(jss::node) &&
+                        payload[jss::error] == expectedError.value_or("entryNotFound") &&
+                        payload[jss::error_code] == expectedCode &&
+                        payload[jss::error_message] == expectedMessage,
                     to_string(jv));
             }
         };
@@ -2806,7 +2755,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
                 params[jss::api_version] = 3;
                 auto const jv = env.rpc("json", "ledger_entry", to_string(params));
                 // Index is correct either way
-                BEAST_EXPECT(jv[jss::result][jss::index].asString() == hexKey);
+                BEAST_EXPECT(rpcPayload(jv)[jss::index].asString() == hexKey);
                 checkResult(good, jv, expectedType);
             }
 
@@ -3081,7 +3030,7 @@ class LedgerEntry_test : public beast::unit_test::Suite
         env.close();
 
         // Request a check.
-        json::Value const jrr = env.rpc("ledger_entry", to_string(checkId.key))[jss::result];
+        json::Value const jrr = rpcPayload(env.rpc("ledger_entry", to_string(checkId.key)));
         BEAST_EXPECT(jrr[jss::node][sfLedgerEntryType.jsonName] == jss::Check);
         BEAST_EXPECT(jrr[jss::node][sfSendMax.jsonName] == "100000000");
     }
