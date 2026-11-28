@@ -178,7 +178,10 @@ enum ErrorCodeI {
     RpcMalformedSponsee = 122,
     RpcMalformedSponsor = 123,
 
-    RpcLast = RpcMalformedSponsor,  // rpcLAST should always equal the last code.
+    // subscribe
+    RpcApiVersionConflict = 124,
+
+    RpcLast = RpcApiVersionConflict,  // rpcLAST should always equal the last code.
 };
 
 /**

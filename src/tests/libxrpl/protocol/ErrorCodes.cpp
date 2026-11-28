@@ -70,6 +70,13 @@ constexpr auto kHandlerErrors = std::to_array<HandlerError>({
     {RpcMalformedSeq, 121, "malformedSeq", "Seq is malformed.", 400},
     {RpcMalformedSponsee, 122, "malformedSponsee", "Sponsee is malformed.", 400},
     {RpcMalformedSponsor, 123, "malformedSponsor", "Sponsor is malformed.", 400},
+    {
+        RpcApiVersionConflict,
+        124,
+        "apiVersionConflict",
+        "Subscriptions on one connection must all name the same api_version.",
+        400,
+    },
 });
 
 /**
