@@ -24,8 +24,8 @@ namespace {
  * the one enumerator the table does not list.
  */
 constexpr auto kGaps = std::to_array<int>({
-    5,  8,  20, 24, 25, 26, 27, 28, 34, 38, 39, 54, 55, 56,
-    59, 60, 61, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
+    5,  8,  20, 24, 25, 26, 27, 28, 34, 38, 39, 54, 55, 56,  59,
+    60, 61, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 109,
 });
 
 /**
@@ -44,6 +44,32 @@ constexpr auto kHandlerErrors = std::to_array<HandlerError>({
     {RpcTransactionNotFound, 106, "transactionNotFound", "Transaction not found.", 404},
     {RpcMalformedRequest, 107, "malformedRequest", "Request is malformed.", 400},
     {RpcNotStandAlone, 108, "notStandAlone", "Server is not running stand-alone.", 501},
+    {RpcMalformedAccount, 110, "malformedAccount", "Account is malformed.", 400},
+    {RpcMalformedAddress, 111, "malformedAddress", "Address is malformed.", 400},
+    {RpcMalformedAuthorized, 112, "malformedAuthorized", "Authorized is malformed.", 400},
+    {
+        RpcMalformedAuthorizedCredentials,
+        113,
+        "malformedAuthorizedCredentials",
+        "AuthorizedCredentials is malformed.",
+        400,
+    },
+    {RpcMalformedBroker, 114, "malformedBroker", "Broker is malformed.", 400},
+    {RpcMalformedCurrency, 115, "malformedCurrency", "Currency is malformed.", 400},
+    {RpcMalformedDirRoot, 116, "malformedDirRoot", "DirRoot is malformed.", 400},
+    {RpcMalformedDocumentID, 117, "malformedDocumentID", "DocumentID is malformed.", 400},
+    {RpcMalformedMPTIssuanceID, 118, "malformedMPTIssuanceID", "MPTIssuanceID is malformed.", 400},
+    {
+        RpcMalformedMPTokenIssuance,
+        119,
+        "malformedMPTokenIssuance",
+        "MPTokenIssuance is malformed.",
+        400,
+    },
+    {RpcMalformedOwner, 120, "malformedOwner", "Owner is malformed.", 400},
+    {RpcMalformedSeq, 121, "malformedSeq", "Seq is malformed.", 400},
+    {RpcMalformedSponsee, 122, "malformedSponsee", "Sponsee is malformed.", 400},
+    {RpcMalformedSponsor, 123, "malformedSponsor", "Sponsor is malformed.", 400},
 });
 
 /**

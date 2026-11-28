@@ -3,6 +3,7 @@
 #include <test/jtx/Env.h>
 #include <test/jtx/Oracle.h>
 #include <test/jtx/RpcReply.h>
+#include <test/jtx/RpcRequests.h>
 #include <test/jtx/TestHelpers.h>
 #include <test/jtx/amount.h>
 #include <test/jtx/credentials.h>
@@ -31,6 +32,7 @@
 #include <xrpl/beast/utility/Journal.h>
 #include <xrpl/core/ServiceRegistry.h>
 #include <xrpl/core/StartUpType.h>
+#include <xrpl/json/json_reader.h>
 #include <xrpl/json/json_value.h>
 #include <xrpl/json/to_string.h>
 #include <xrpl/ledger/OpenView.h>
@@ -56,6 +58,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <memory>
 #include <optional>
 #include <source_location>
@@ -3083,6 +3086,110 @@ class LedgerEntry_test : public beast::unit_test::Suite
         BEAST_EXPECT(jrr[jss::node][sfSendMax.jsonName] == "100000000");
     }
 
+    void
+    testMalformedTypedFields()
+    {
+        testcase("Malformed typed fields");
+        using namespace test::jtx;
+        Env env{*this};
+        Account const alice{"alice"};
+        env.fund(XRP(10000), alice);
+        env.close();
+
+        // A 64-hex string parses as a UInt256, so a `loan` case can reach the field after it.
+        static constexpr auto kHash =
+            "1111111111111111111111111111111111111111111111111111111111111111";
+        auto const owner = alice.human();
+
+        struct Row
+        {
+            // The parameter object of the request, as JSON text.
+            std::string params;
+            char const* token;
+            char const* message;
+        };
+        std::vector<Row> const rows{
+            // The handler first requires exactly one of `owner` and `dir_root`, so the hash check
+            // is reached only with `dir_root` named.
+            Row{
+                .params = R"({"directory":{"dir_root":"notahash"}})",
+                .token = "malformedDirRoot",
+                .message = "Invalid field 'dir_root', not hash.",
+            },
+            Row{
+                .params = R"({"loan_broker":{"seq":1}})",
+                .token = "malformedRequest",
+                .message = "Missing field 'owner'.",
+            },
+            Row{
+                .params = std::format(R"({{"loan_broker":{{"owner":"{}"}}}})", owner),
+                .token = "malformedRequest",
+                .message = "Missing field 'seq'.",
+            },
+            Row{
+                .params = R"({"loan":{"loan_seq":1}})",
+                .token = "malformedRequest",
+                .message = "Missing field 'loan_broker_id'.",
+            },
+            Row{
+                .params = std::format(R"({{"loan":{{"loan_broker_id":"{}"}}}})", kHash),
+                .token = "malformedRequest",
+                .message = "Missing field 'loan_seq'.",
+            },
+            Row{
+                .params = R"({"loan_broker":{"owner":"notanaccount"}})",
+                .token = "malformedOwner",
+                .message = "Invalid field 'owner', not AccountID.",
+            },
+            Row{
+                .params =
+                    std::format(R"({{"loan_broker":{{"owner":"{}","seq":"notanumber"}}}})", owner),
+                .token = "malformedSeq",
+                .message = "Invalid field 'seq', not number.",
+            },
+            Row{
+                .params = R"({"loan":{"loan_broker_id":"notahash"}})",
+                .token = "malformedBroker",
+                .message = "Invalid field 'loan_broker_id', not Hash256.",
+            },
+            Row{
+                .params = std::format(
+                    R"({{"loan":{{"loan_broker_id":"{}","loan_seq":"notanumber"}}}})", kHash),
+                .token = "malformedSeq",
+                .message = "Invalid field 'loan_seq', not number.",
+            },
+            // A hash of the wrong width reaches the same arm as text does.
+            Row{
+                .params = std::format(R"({{"mpt_issuance":"{}"}})", kHash),
+                .token = "malformedMPTokenIssuance",
+                .message = "Invalid field 'mpt_issuance', not Hash192.",
+            },
+        };
+
+        for (auto const& [params, token, message] : rows)
+        {
+            json::Value parsed;
+            if (!BEAST_EXPECTS(json::Reader().parse(params, parsed), params))
+                continue;
+
+            // The reply has the token of the row with `error_code` 31.
+            auto const plain = post(env, makeRequest("ledger_entry", parsed));
+            BEAST_EXPECTS(plain.status == kOk, params);
+            checkErrorValue(memberOf(plain.json, jss::result), token, RpcInvalidParams, message);
+
+            // At `ripplerpc: "3.0"` the status is that of `error_code` 31, and the error object
+            // has the same token and code, with the message in `message`.
+            auto const versioned =
+                postAtRippleRpc(env, "ledger_entry", rpc::kRippleRpcVersion3, parsed);
+            BEAST_EXPECTS(versioned.status == kBadRequest, params);
+            auto const& error = errorObject(versioned.json);
+            BEAST_EXPECTS(memberOf(error, jss::error) == token, params);
+            BEAST_EXPECTS(memberOf(error, jss::error_code) == RpcInvalidParams, params);
+            BEAST_EXPECTS(memberOf(error, jss::message) == message, params);
+            BEAST_EXPECTS(!error.isMember(jss::error_message), params);
+        }
+    }
+
 public:
     void
     run() override
@@ -3118,6 +3225,7 @@ public:
         testFixed();
         testHashes();
         testCLI();
+        testMalformedTypedFields();
     }
 };
 

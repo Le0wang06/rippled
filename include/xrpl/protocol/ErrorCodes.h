@@ -154,12 +154,31 @@ enum ErrorCodeI {
     RpcFieldNotFoundTransaction = 104,
     RpcNotYetImplemented = 105,
     RpcTransactionNotFound = 106,
+
+    // transaction_entry + ledger_entry
     RpcMalformedRequest = 107,
 
     // ledger_accept
     RpcNotStandAlone = 108,
 
-    RpcLast = RpcNotStandAlone,  // rpcLAST should always equal the last code.
+    // ledger_entry field validation, one code per malformed field, in alphabetical order by token.
+    // The helpers report `error_code` 31 for each. No error has the code 109.
+    RpcMalformedAccount = 110,
+    RpcMalformedAddress = 111,
+    RpcMalformedAuthorized = 112,
+    RpcMalformedAuthorizedCredentials = 113,
+    RpcMalformedBroker = 114,
+    RpcMalformedCurrency = 115,
+    RpcMalformedDirRoot = 116,
+    RpcMalformedDocumentID = 117,
+    RpcMalformedMPTIssuanceID = 118,
+    RpcMalformedMPTokenIssuance = 119,
+    RpcMalformedOwner = 120,
+    RpcMalformedSeq = 121,
+    RpcMalformedSponsee = 122,
+    RpcMalformedSponsor = 123,
+
+    RpcLast = RpcMalformedSponsor,  // rpcLAST should always equal the last code.
 };
 
 /**
