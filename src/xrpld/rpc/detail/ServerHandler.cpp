@@ -181,6 +181,12 @@ enum class MethodRules {
      * method-not-found code and the legacy reasons.
      */
     LegacyJsonRpc,
+    /**
+     * The WebSocket transport below rpc::kApiMinimumSpecVersion: as
+     * LegacyJsonRpc, but an empty name is not refused, so that the handler
+     * lookup answers for it.
+     */
+    LegacyWebSocket,
 };
 
 /**
@@ -350,7 +356,8 @@ writeRejection(
  *        or the rules do not read it.
  * @param rules The rules of the transport and of the API version.
  * @return Nothing, or the rejection: no name, a name that is not a string,
- *         two names that differ, or an empty name.
+ *         two names that differ, or an empty name. MethodRules::LegacyWebSocket
+ *         does not refuse an empty name.
  */
 [[nodiscard]] static std::expected<void, Rejection>
 checkMethod(json::Value const* first, json::Value const* second, MethodRules rules)
@@ -370,7 +377,7 @@ checkMethod(json::Value const* first, json::Value const* second, MethodRules rul
         return refusal(kMethodIsNotString, kLegacyMethodIsNotString);
     if (first != nullptr && second != nullptr && *first != *second)
         return refusal(kMethodsDisagree, kMethodsDisagree);
-    if (*(first != nullptr ? first : second) == "")
+    if (rules != MethodRules::LegacyWebSocket && *(first != nullptr ? first : second) == "")
         return refusal(kMethodIsEmpty, kMethodIsEmpty);
     return {};
 }
@@ -403,9 +410,10 @@ checkRequest(json::Value const& request, json::Value const& presented, Role role
     // A null `method` is no method.
     json::Value const& named = request[jss::method];
     json::Value const* const method = named.isNull() ? nullptr : &named;
-    json::Value const* const inParams = spec && method != nullptr && presented.isMember(jss::method)
-        ? &presented[jss::method]
-        : nullptr;
+    // A null `method` in the parameters is no second name.
+    bool const second = spec && method != nullptr && presented.isMember(jss::method) &&
+        !presented[jss::method].isNull();
+    json::Value const* const inParams = second ? &presented[jss::method] : nullptr;
     auto const checked =
         checkMethod(method, inParams, spec ? MethodRules::Spec : MethodRules::LegacyJsonRpc);
     if (spec && !checked)
@@ -871,6 +879,54 @@ logDuration(json::Value const& request, T const& duration, beast::Journal& journ
                 << " microseconds. request = " << request;
 }
 
+/**
+ * Marks a JSON-RPC 2.0 reply as the reply to a WebSocket request.
+ *
+ * @param reply The reply.
+ * @return The reply with `type: "response"`, which tells a client that the
+ *         message is not one that the server starts.
+ */
+[[nodiscard]] static json::Value
+asWsResponse(json::Value reply)
+{
+    reply[jss::type] = jss::response;
+    return reply;
+}
+
+/**
+ * Checks the `id` and the method of one WebSocket message.
+ *
+ * From rpc::kApiMinimumSpecVersion the `id` is checked first, a name that is
+ * null is an absent name, and an empty name is refused. Below that version
+ * the `id` is not checked, a name that is null is not a string, and the
+ * handler lookup gets an empty name.
+ *
+ * @param message The message, an object.
+ * @param spec Whether the message is served at rpc::kApiMinimumSpecVersion or
+ *        above.
+ * @return Nothing, or the rejection.
+ */
+[[nodiscard]] static std::expected<void, Rejection>
+checkMessage(json::Value const& message, bool spec)
+{
+    // The const `operator[]` gives null for an absent member.
+    if (spec && !isSpecId(message[jss::id]))
+    {
+        return std::unexpected(
+            Rejection{.code = rpc::kJsonRpcInvalidRequest, .reason = kIdIsUnusable});
+    }
+
+    auto const name = [&message, spec](json::StaticString const& member) -> json::Value const* {
+        json::Value const& named = message[member];
+        bool const absent = spec ? named.isNull() : !message.isMember(member);
+        return absent ? nullptr : &named;
+    };
+    return checkMethod(
+        name(jss::command),
+        name(jss::method),
+        spec ? MethodRules::Spec : MethodRules::LegacyWebSocket);
+}
+
 json::Value
 ServerHandler::processSession(
     std::shared_ptr<WSSession> const& session,
@@ -889,15 +945,20 @@ ServerHandler::processSession(
     // Requests without "command" are invalid.
     json::Value jr(json::ValueType::Object);
     resource::Charge loadType = resource::kFeeReferenceRpc;
+    // A version that the server does not serve is not rpc::kApiMinimumSpecVersion or above, so
+    // its reply has the legacy shape.
+    auto const apiVersion = rpc::getAPIVersionNumber(jv, app_.config().betaRpcApi);
+    bool const spec = rpc::isSpecVersion(apiVersion);
     try
     {
-        auto const apiVersion = rpc::getAPIVersionNumber(jv, app_.config().betaRpcApi);
-        if (apiVersion == rpc::kApiInvalidVersion ||
-            (!jv.isMember(jss::command) && !jv.isMember(jss::method)) ||
-            (jv.isMember(jss::command) && !jv[jss::command].isString()) ||
-            (jv.isMember(jss::method) && !jv[jss::method].isString()) ||
-            (jv.isMember(jss::command) && jv.isMember(jss::method) &&
-             jv[jss::command].asString() != jv[jss::method].asString()))
+        auto const checked = checkMessage(jv, spec);
+        if (spec && !checked)
+        {
+            is->getConsumer().charge(resource::kFeeMalformedRpc);
+            return asWsResponse(specError(jv, checked.error()));
+        }
+
+        if (apiVersion == rpc::kApiInvalidVersion || !checked)
         {
             jr[jss::type] = jss::response;
             jr[jss::status] = jss::error;
@@ -920,7 +981,7 @@ ServerHandler::processSession(
         auto const required = rpc::roleRequired(
             apiVersion,
             app_.config().betaRpcApi,
-            jv.isMember(jss::command) ? jv[jss::command].asString() : jv[jss::method].asString());
+            (jv[jss::command].isString() ? jv[jss::command] : jv[jss::method]).asString());
         auto const role = requestRole(
             required,
             session->port(),
@@ -930,6 +991,12 @@ ServerHandler::processSession(
         if (Role::FORBID == role)
         {
             loadType = resource::kFeeMalformedRpc;
+            // From rpc::kApiMinimumSpecVersion a refused role is a rejection.
+            if (spec)
+            {
+                is->getConsumer().charge(loadType);
+                return asWsResponse(specError(jv, kForbiddenRejection));
+            }
             jr[jss::result] = rpcError(RpcForbidden);
         }
         else
@@ -965,6 +1032,16 @@ ServerHandler::processSession(
     }
 
     is->getConsumer().charge(loadType);
+
+    // From rpc::kApiMinimumSpecVersion the reply is a JSON-RPC 2.0 response object, and the load
+    // notice is an entry of `warnings`.
+    if (spec)
+    {
+        if (is->getConsumer().warn())
+            addLoadWarning(jr[jss::result]);
+        return asWsResponse(shapeSpecReply(std::move(jr[jss::result]), jv, journal_).body);
+    }
+
     if (is->getConsumer().warn())
         jr[jss::warning] = jss::load;
 
