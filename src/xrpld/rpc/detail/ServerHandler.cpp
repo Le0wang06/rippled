@@ -902,8 +902,8 @@ ServerHandler::processRequest(
     beast::ip::Endpoint const& remoteIPAddress,
     Output const& output,
     std::shared_ptr<JobQueue::Coro> coro,
-    std::string_view forwardedFor,
-    std::string_view user)
+    std::string_view const forwardedFor,
+    std::string_view const user)
 {
     auto const rpcJ = app_.getJournal("RPC");
 
@@ -1099,15 +1099,11 @@ ServerHandler::processRequest(
             continue;
         }
 
-        /**
-         * Clear header-assigned values if not positively identified from a
-         * secureGateway.
-         */
-        if (role != Role::IDENTIFIED && role != Role::PROXY)
-        {
-            forwardedFor.remove_suffix(forwardedFor.size());
-            user.remove_suffix(user.size());
-        }
+        // `forwardedFor` and `user` come from the HTTP headers, so they are the same for every
+        // entry. Only an entry whose role is IDENTIFIED or PROXY passes them to its handler.
+        bool const identified = role == Role::IDENTIFIED || role == Role::PROXY;
+        std::string_view const entryForwardedFor = identified ? forwardedFor : std::string_view{};
+        std::string_view const entryUser = identified ? user : std::string_view{};
 
         JLOG(journal_.debug()) << "Query: " << rpc::loggableCommandName(strMethod) << params;
 
@@ -1132,7 +1128,7 @@ ServerHandler::processRequest(
                 .apiVersion = apiVersion,
             },
             params,
-            {.user = user, .forwardedFor = forwardedFor},
+            {.user = entryUser, .forwardedFor = entryForwardedFor},
         };
         json::Value result;
 
