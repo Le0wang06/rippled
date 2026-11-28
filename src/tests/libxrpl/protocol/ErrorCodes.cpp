@@ -4,10 +4,13 @@
 #include <xrpl/protocol/jss.h>
 
 #include <gtest/gtest.h>
+#include <helpers/Named.h>
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
@@ -91,6 +94,22 @@ handlerErrorName(::testing::TestParamInfo<HandlerError> const& info)
     auto const& [code, number, token, message, status] = info.param;
     return token;
 }
+
+using test::Named;
+
+/**
+ * Tokens that no row of the error table has.
+ */
+constexpr auto kUnnamedTokens = std::to_array<Named<std::string_view>>({
+    {.value = "notATokenAnyEntryNames", .name = "no_row_has_it"},
+    {.value = "", .name = "empty"},
+    // A token is matched as a whole, and the comparison is case-sensitive.
+    {.value = "invalidParam", .name = "start_of_a_token"},
+    {.value = "invalidParamsX", .name = "token_with_one_more_character"},
+    {.value = "invalidparams", .name = "token_in_lower_case"},
+    // A code with no row has the token `unknown`, which resolves to no code.
+    {.value = "unknown", .name = "token_of_a_code_with_no_row"},
+});
 
 }  // namespace
 
@@ -179,5 +198,37 @@ INSTANTIATE_TEST_SUITE_P(
     HandlerErrorTest,
     ::testing::ValuesIn(kHandlerErrors),
     handlerErrorName);
+
+namespace {
+
+struct UnnamedTokenTest : ::testing::TestWithParam<Named<std::string_view>>
+{
+};
+
+}  // namespace
+
+TEST_P(UnnamedTokenTest, code_for_token_rejects_unnamed_tokens)
+{
+    EXPECT_EQ(rpc::codeForToken(GetParam().value), std::nullopt);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ErrorCodes,
+    UnnamedTokenTest,
+    ::testing::ValuesIn(kUnnamedTokens),
+    test::CaseName());
+
+TEST(ErrorCodes, every_token_round_trips_to_its_own_code)
+{
+    for (int i = RpcBadSyntax; i <= RpcLast; ++i)
+    {
+        auto const code = static_cast<ErrorCodeI>(i);
+        auto const& info = rpc::getErrorInfo(code);
+        if (info.code == RpcUnknown)
+            continue;
+
+        EXPECT_EQ(rpc::codeForToken(info.token.cStr()), code) << "token: " << info.token.cStr();
+    }
+}
 
 }  // namespace xrpl

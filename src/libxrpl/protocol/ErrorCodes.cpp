@@ -6,8 +6,11 @@
 #include <xrpl/protocol/jss.h>
 
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace xrpl {
 namespace rpc {
@@ -183,6 +186,38 @@ constexpr auto kSortedErrorInfos{sortErrorInfos<RpcLast>(kUnorderedErrorInfos)};
 
 constexpr ErrorInfo kUnknownError;
 
+/**
+ * Fails the build when two rows of @p sorted have the same token, or a row
+ * has an empty one.
+ *
+ * @param sorted The table, ordered by code, with a gap for each unused code.
+ * @return True. A failure throws, which is not a constant expression.
+ */
+template <std::size_t N>
+consteval bool
+tokensAreUnique(std::array<ErrorInfo, N> const& sorted)
+{
+    for (auto i = 0uz; i < N; ++i)
+    {
+        // A gap names no error and no token.
+        if (sorted[i].code == RpcUnknown)
+            continue;
+
+        std::string_view const token{sorted[i].token.cStr()};
+        if (token.empty())
+            throw(std::invalid_argument("Empty token in list"));
+
+        for (auto j = i + 1; j < N; ++j)
+        {
+            if (sorted[j].code != RpcUnknown && std::string_view{sorted[j].token.cStr()} == token)
+                throw(std::invalid_argument("Duplicate token in list"));
+        }
+    }
+    return true;
+}
+
+static_assert(tokensAreUnique(kSortedErrorInfos), "Empty or duplicate token in list");
+
 }  // namespace detail
 
 //------------------------------------------------------------------------------
@@ -224,6 +259,18 @@ getErrorInfo(ErrorCodeI code)
     if (code <= RpcSuccess || code > RpcLast)
         return detail::kUnknownError;
     return detail::kSortedErrorInfos[code - 1];
+}
+
+std::optional<ErrorCodeI>
+codeForToken(std::string_view token)
+{
+    for (auto const& info : detail::kSortedErrorInfos)
+    {
+        // A gap is not a row: its token `unknown` is the token of no error.
+        if (info.code != RpcUnknown && token == info.token.cStr())
+            return info.code;
+    }
+    return std::nullopt;
 }
 
 json::Value

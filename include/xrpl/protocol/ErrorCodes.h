@@ -2,7 +2,9 @@
 
 #include <xrpl/json/json_value.h>
 
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace xrpl {
 
@@ -233,6 +235,16 @@ struct ErrorInfo
  */
 ErrorInfo const&
 getErrorInfo(ErrorCodeI code);
+
+/**
+ * Returns the error code that owns @p token.
+ *
+ * @param token The error token to resolve.
+ * @return The code of the row that has @p token, or nullopt when no row of
+ *         the table has it.
+ */
+[[nodiscard]] std::optional<ErrorCodeI>
+codeForToken(std::string_view token);
 
 /**
  * Add or update the json update to reflect the error code.
